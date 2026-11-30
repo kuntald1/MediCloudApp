@@ -292,7 +292,10 @@ export default function FranchiseResults() {
         const tkey = `${abase}|${bt.test_id ?? ''}`;
         if (!g.tests.has(tkey)) g.tests.set(tkey, { key: tkey, accession: r.accession_number, test_id: bt.test_id ?? null,
           name: bt.name || r.test_name, department: bt.department || (r as any).department,
-          status: testStatusOf(r), results: [] as Result[] });
+          edited: !!bt.edited, status: testStatusOf(r), results: [] as Result[] });
+        // Several transmissions land on one tube; the save belongs to the test
+        // if any of them carries it.
+        if (bt.edited) g.tests.get(tkey).edited = true;
         g.tests.get(tkey).results.push(r);
       });
     });

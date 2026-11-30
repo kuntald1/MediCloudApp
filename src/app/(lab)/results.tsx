@@ -226,7 +226,10 @@ export default function Results() {
         const tkey = `${abase}|${bt.test_id ?? ''}`;
         if (!g.tests.has(tkey)) g.tests.set(tkey, { key: tkey, accession: r.accession_number, test_id: bt.test_id ?? null,
           name: bt.name || r.test_name, department: bt.department || (r as any).department,
-          status: testStatusOf(r), results: [] as Result[] });
+          edited: !!bt.edited, status: testStatusOf(r), results: [] as Result[] });
+        // Several transmissions land on one tube; the save belongs to the test
+        // if any of them carries it.
+        if (bt.edited) g.tests.get(tkey).edited = true;
         g.tests.get(tkey).results.push(r);
       });
     });
@@ -556,7 +559,7 @@ export default function Results() {
         {g.tests.map((t: any, ti: number) => {
           const c = TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
           const tf = t.results.find((r: Result) => !(r as any).locked) || t.results[0];
-          const edited = t.results.find((r: Result) => r.edited)?.edited;
+          const edited = (t as any).edited ? (t.results.find((r: Result) => r.edited)?.edited || {}) : null;
           // the row whose report is open — tinted and labelled, so it is never a
           // guess which test the panel below belongs to
           const tOpen = t.results.some((r: Result) => sel && r.id === sel.id);
@@ -572,7 +575,7 @@ export default function Results() {
                 {t.department ? <Text style={styles.tDept}>{t.department}</Text> : null}
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                {edited ? <View style={[styles.badge, { borderColor: '#7C3AED', backgroundColor: '#7C3AED14' }]}><Text style={[styles.badgeText, { color: '#7C3AED' }]}>✎ EDITED</Text></View> : null}
+                {edited ? <View style={[styles.badge, { borderColor: '#7C3AED', backgroundColor: '#7C3AED14' }]}><Text style={[styles.badgeText, { color: '#7C3AED' }]}>✎ SAVED</Text></View> : null}
                 <View style={[styles.badge, { borderColor: c, backgroundColor: c + '14' }]}>
                   <Text style={[styles.badgeText, { color: c }]}>● {TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
                 </View>
@@ -960,7 +963,7 @@ export default function Results() {
               )}
               {editGroups.map((g: any) => {
                 const open = !!openRows[g.key];
-                const anyEdited = g.rows.some((r: Result) => r.edited);
+                const anyEdited = g.tests.some((t: any) => t.edited);
                 return (
                   <View key={g.key} style={styles.editAllCard}>
                     <TouchableOpacity style={[styles.editAllHead, open && styles.editAllHeadOn]}
@@ -969,7 +972,7 @@ export default function Results() {
                       <View style={{ flex: 1 }}>
                         <Text style={styles.editAllName} numberOfLines={1}>
                           {g.patient_name || '—'}  <Text style={styles.editAllCode}>{g.barcode || '—'}</Text>
-                          {anyEdited ? <Text style={{ color: '#7C3AED', fontSize: 10, fontWeight: '800' }}>  ✎ EDITED</Text> : null}
+                          {anyEdited ? <Text style={{ color: '#7C3AED', fontSize: 10, fontWeight: '800' }}>  ✎ SAVED</Text> : null}
                         </Text>
                         {g.tests.map((t: any) => {
                           const c = TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
