@@ -215,7 +215,7 @@ export default function FranchiseResults() {
   // Combine every result sharing this barcode into one PDF, PLUS separately
   // download/share any outsourced attachments among them — never merged into
   // the report itself, always as their own individual shared files.
-  const downloadCombined = async (barcode: string, withHeader: boolean) => {
+  const downloadCombined = async (barcode: string, withHeader: boolean, perTest = false) => {
     const group = results.filter(r => r.barcode === barcode);
     const ids = group.map(r => r.id);
     if (ids.length === 0) return;
@@ -226,9 +226,9 @@ export default function FranchiseResults() {
       if (inHouseIds.length > 0) {
         const tok = getToken();
         const suffix = withHeader ? '' : '_noheader';
-        const fileUri = FileSystem.cacheDirectory + `Reports_${barcode}${suffix}.pdf`;
+        const fileUri = FileSystem.cacheDirectory + `Reports_${barcode}${perTest ? '_PerTest' : ''}${suffix}.pdf`;
         const dl = await FileSystem.downloadAsync(
-          `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}`, fileUri,
+          `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}${perTest ? '&per_test=true' : ''}`, fileUri,
           { headers: { Authorization: `Bearer ${tok}` } }
         );
         if (dl.status === 200) {
@@ -256,6 +256,10 @@ export default function FranchiseResults() {
       [
         { text: 'With Header', onPress: () => downloadCombined(barcode, true) },
         { text: 'Without Header (for letterhead paper)', onPress: () => downloadCombined(barcode, false) },
+        // Each test as its own complete report — own page, own sign-off, own
+        // end of report — all bound into the one file.
+        { text: 'Page per Test', onPress: () => downloadCombined(barcode, true, true) },
+        { text: 'Page per Test (no header)', onPress: () => downloadCombined(barcode, false, true) },
         { text: 'Cancel', style: 'cancel' },
       ],
     );
@@ -276,9 +280,21 @@ export default function FranchiseResults() {
       const g = byKey.get(key);
       g.rows.push(r);
       if (new Date(r.created_at) > new Date(g.created_at)) g.created_at = r.created_at;
-      const tkey = r.accession_number || `r-${r.id ?? i}`;
-      if (!g.tests.has(tkey)) g.tests.set(tkey, { key: tkey, accession: r.accession_number, name: r.billed_test_name || r.test_name, department: (r as any).department, status: testStatusOf(r), results: [] as Result[] });
-      g.tests.get(tkey).results.push(r);
+      // One tube can carry several billed tests (creatinine + lipid profile +
+      // LFT on one serum sample), so each gets its own row — the same way the
+      // report now prints one panel per test. A tube the bill says nothing
+      // about keeps the single row it has always had.
+      const abase = r.accession_number || `r-${r.id ?? i}`;
+      const billed = ((r as any).billed_tests && (r as any).billed_tests.length)
+        ? (r as any).billed_tests
+        : [{ test_id: null, name: r.billed_test_name || r.test_name, department: (r as any).department }];
+      billed.forEach((bt: any) => {
+        const tkey = `${abase}|${bt.test_id ?? ''}`;
+        if (!g.tests.has(tkey)) g.tests.set(tkey, { key: tkey, accession: r.accession_number, test_id: bt.test_id ?? null,
+          name: bt.name || r.test_name, department: bt.department || (r as any).department,
+          status: testStatusOf(r), results: [] as Result[] });
+        g.tests.get(tkey).results.push(r);
+      });
     });
     return order.map(g => ({ ...g, tests: [...g.tests.values()] }));
   })();
