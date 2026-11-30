@@ -43,9 +43,12 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
   const origRef = useRef<Record<string, any>>({});
   const idsKey = ids.join(',');
 
-  const missingFor = async (id: number, rows: any[]): Promise<any[]> => {
+  // testId scopes the blanks to that one test: a tube billed for FT4 and TSH
+  // would otherwise offer each test's parameters inside the other's block.
+  const missingFor = async (id: number, rows: any[], testId?: number | null): Promise<any[]> => {
     try {
-      const res = await fetch(`${API_BASE}/api/results/${id}/missing-parameters`, {
+      const q = testId != null ? `?test_id=${testId}` : '';
+      const res = await fetch(`${API_BASE}/api/results/${id}/missing-parameters${q}`, {
         method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ parameters: rows }),
       });
@@ -62,12 +65,12 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
       .then(r => r.ok ? r.json() : null).then(d => {
         if (!live) return;
         const ps = ((d && d.panels) || []).map((pn: any) => ({
-          title: pn.title, accession: pn.accession, primaryId: pn.result_ids[0],
+          title: pn.title, accession: pn.accession, testId: pn.test_id ?? null, primaryId: pn.result_ids[0],
           rows: pn.parameters.map((p: any) => ({ ...p, _k: `k${n++}` })),
         }));
         origRef.current = Object.fromEntries(ps.flatMap((pn: any) => pn.rows.map((r: any) => [r._k, { ...r }])));
         setPanels(ps);
-        ps.forEach((pn: any, pi: number) => missingFor(pn.primaryId, pn.rows.map(cleanRow)).then(extra => {
+        ps.forEach((pn: any, pi: number) => missingFor(pn.primaryId, pn.rows.map(cleanRow), pn.testId).then(extra => {
           if (!live) return;
           setPanels(prev => prev && prev.map((x, xi) => xi !== pi ? x : { ...x, rows: [...x.rows,
             ...extra.filter(e => !x.rows.some((p: any) => keyOf(p) === keyOf(e)))
@@ -88,7 +91,7 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
   };
   const openAdd = async (pi: number) => {
     const pn = panels![pi];
-    setAddPanel({ pi, list: await missingFor(pn.primaryId, pn.rows.map(cleanRow)) });
+    setAddPanel({ pi, list: await missingFor(pn.primaryId, pn.rows.map(cleanRow), (pn as any).testId) });
   };
   const addParam = (row: any) => {
     if (!addPanel) return; const pi = addPanel.pi;
@@ -198,7 +201,7 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
 
       <ScrollView style={{ maxHeight }} nestedScrollEnabled keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {panels.map((pn, pi) => (
-          <View key={pn.accession || pi} style={{ marginBottom: 14 }}>
+          <View key={`${pn.accession || 'p'}|${(pn as any).testId ?? pi}`} style={{ marginBottom: 14 }}>
             <Text style={s.panelTitle}>{pn.title}</Text>
             {pn.rows.map((p: any, ri: number) => (
               <View key={p._k} style={s.row}>
