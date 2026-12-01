@@ -102,6 +102,9 @@ export default function Patients() {
   // Inline validation message (age / branch-or-franchise) shown in the form
   // itself, per the web app's behavior — not just a generic Alert popup.
   const [formError, setFormError] = useState<string | null>(null);
+  // typing a name in the form offers the patients already registered, so a
+  // returning patient is opened for editing instead of being entered twice
+  const [nameOpen, setNameOpen] = useState(false);
 
   // Branch & Franchise
   const [branches, setBranches]     = useState<{id:number;name:string}[]>([]);
@@ -345,6 +348,16 @@ export default function Patients() {
     router.navigate({ pathname: '/(lab)/new-bill', params: { patient_id: String(p.id) } } as any);
   };
 
+  const nameMatches = (() => {
+    const q = (form.patient_name || '').trim().toLowerCase();
+    if (editingId != null || q.length < 2) return [];
+    return allPatients
+      .filter(p => (p.patient_name || '').toLowerCase().includes(q)
+                || (p.phone || '').includes(q)
+                || (p.barcode || '').toLowerCase().includes(q))
+      .slice(0, 6);
+  })();
+
   // Edit — reopen the Add-Patient form pre-filled, in update mode
   const openEditPatient = (p: Patient) => {
     setEditingId(p.id);
@@ -371,6 +384,7 @@ export default function Patients() {
     });
     setShowActions(false);
     setFormError(null);
+    setNameOpen(false);
     setShowAddModal(true);
   };
 
@@ -626,11 +640,29 @@ export default function Patients() {
 
           <ScrollView style={styles.addModalBody} keyboardShouldPersistTaps="handled">
 
-            {/* Name */}
+            {/* Name — offers patients already registered */}
             <Text style={styles.fieldLabel}>Patient Name *</Text>
             <TextInput style={styles.fieldInput} value={form.patient_name}
-              onChangeText={v => setForm(f => ({ ...f, patient_name: v }))}
-              placeholder="Full name" placeholderTextColor="#475569" />
+              onChangeText={v => { setForm(f => ({ ...f, patient_name: v })); setNameOpen(true); }}
+              placeholder="Full name" placeholderTextColor="#475569" autoCorrect={false} />
+            {nameOpen && nameMatches.length > 0 && (
+              <View style={styles.lookupBox}>
+                <Text style={styles.lookupHead}>Already registered — tap to open for editing</Text>
+                {nameMatches.map(p => (
+                  <TouchableOpacity key={p.id} style={styles.lookupRow}
+                    onPress={() => { setNameOpen(false); openEditPatient(p); }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Text style={styles.lookupName}>{p.patient_name}</Text>
+                      <Text style={styles.lookupMeta}>{p.age ?? '—'} / {p.gender || '—'}</Text>
+                      <Text style={styles.lookupCode}>{p.barcode || '—'}</Text>
+                    </View>
+                    <Text style={styles.lookupMeta}>
+                      📞 {p.phone || '—'}   ·   Registered {p.created_at ? formatDate(p.created_at) : '—'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
 
             {/* Age + Gender row */}
             <View style={styles.rowFields}>
@@ -947,6 +979,12 @@ const styles = StyleSheet.create({
   fieldLabel:       { color: '#94A3B8', fontSize: 12, fontWeight: '600', marginBottom: 6, marginTop: 14 },
   formErrorBox:     { backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', borderRadius: 8, padding: 10, marginTop: 14 },
   formErrorText:    { color: '#DC2626', fontSize: 12, fontWeight: '600' },
+  lookupBox:        { marginTop: 6, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, overflow: 'hidden' },
+  lookupHead:       { fontSize: 10, fontWeight: 'bold', letterSpacing: 0.7, color: '#64748B', backgroundColor: '#F8FAFC', paddingVertical: 6, paddingHorizontal: 10 },
+  lookupRow:        { paddingVertical: 8, paddingHorizontal: 10, borderTopWidth: 1, borderTopColor: '#F1F5F9' },
+  lookupName:       { fontSize: 14, fontWeight: 'bold', color: '#0F172A' },
+  lookupMeta:       { fontSize: 11, color: '#94A3B8', marginTop: 2 },
+  lookupCode:       { fontSize: 12, fontWeight: 'bold', color: '#C2410C' },
   fieldInput:       { backgroundColor: '#FFFFFF', color: '#0F172A', padding: 12, borderRadius: 10, fontSize: 14, borderWidth: 1, borderColor: '#E2E8F0' },
   fieldInputText:   { color: '#0F172A', fontSize: 14 },
   rowFields:        { flexDirection: 'row', gap: 12 },

@@ -794,6 +794,14 @@ export default function Bills() {
                   </View>
                 )}
 
+                {/* Edit — admin only, opens New Bill on this bill */}
+                {isAdmin && !isCancelled && (
+                  <TouchableOpacity style={styles.editBillBtn}
+                    onPress={() => { const id = sel!.id; closeDetail(); router.push(`/(lab)/new-bill?edit_bill_id=${id}` as any); }}>
+                    <Text style={styles.editBillText}>✎ Edit Bill — add or remove tests</Text>
+                  </TouchableOpacity>
+                )}
+
                 {/* Receipt actions — always */}
                 <View style={styles.receiptRow}>
                   <TouchableOpacity style={[styles.payBtn, { backgroundColor: '#F97316', flex: 1 }]} onPress={() => sel && receipt(sel)}>
@@ -1044,5 +1052,7 @@ const styles = StyleSheet.create({
   cfWarnText:      { color: '#92400E', fontSize: 11.5 },
   cfBtn:           { flex: 1, paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
   cfBtnText:       { color: '#fff', fontWeight: '700', fontSize: 14 },
+  editBillBtn:     { marginTop: 14, padding: 13, borderRadius: 12, borderWidth: 1.5, borderColor: '#10B98170', backgroundColor: '#fff', alignItems: 'center' },
+  editBillText:    { color: '#10B981', fontSize: 14, fontWeight: 'bold' },
   receiptRow:      { flexDirection: 'row', gap: 8, marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#E2E8F0' },
 });

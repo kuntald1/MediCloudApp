@@ -109,6 +109,9 @@ export default function NewBill() {
   const allowDiscount = !isFranchise;
   const rawParams     = useLocalSearchParams();
   const patientIdParam = rawParams?.patient_id ? String(rawParams.patient_id) : null;
+  // Bills → ✎ Edit opens this same screen on an existing bill: the picks are
+  // ADDED to it instead of starting a new one, and its own lines can be removed.
+  const editBillIdParam = rawParams?.edit_bill_id ? String(rawParams.edit_bill_id) : null;
   const pollRef       = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const [patients, setPatients]   = useState<Patient[]>([]);
@@ -136,6 +139,8 @@ export default function NewBill() {
   const [onCredit, setOnCredit]         = useState(isFranchise);
   const [saving, setSaving]             = useState(false);
   const [lastBill, setLastBill]         = useState<any>(null);
+  const [editBill, setEditBill]         = useState<any>(null);
+  const [editBusy, setEditBusy]         = useState(false);
   const [waPhone, setWaPhone]           = useState('');
   const [waBusy, setWaBusy]             = useState(false);
   const [payingMethod, setPayingMethod] = useState<string|null>(null);
@@ -198,6 +203,25 @@ export default function NewBill() {
     }
   }, [patientIdParam]);
 
+  const loadEditBill = useCallback(async (id: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/api/billing/bills/${id}`, { headers: authHeader() });
+      if (!res.ok) return;
+      const b = await res.json();
+      setEditBill(b);
+      setPatientId(b.patient_id);
+    } catch { /* leave the screen in new-bill mode */ }
+  }, []);
+
+  useEffect(() => {
+    if (!editBillIdParam) { setEditBill(null); return; }
+    setPickedTests({}); setPickedGroups({}); setAccessions({}); setLastBill(null);
+    loadEditBill(editBillIdParam);
+  }, [editBillIdParam, loadEditBill]);
+
+  const onBillTestIds = new Set<number>(
+    ((editBill?.items ?? []) as any[]).map(i => i.test_id).filter((x: any) => x != null));
+
   const patient  = patients.find(p => p.id === patientId) ?? null;
   const orgId    = patient?.organization_id ?? null;
   const orgName  = orgs.find(o => o.id === orgId)?.name ?? 'Direct / Walk-in';
@@ -245,6 +269,7 @@ export default function NewBill() {
 
   const toggleTest = (t: Test) => {
     if (groupMemberIds.has(t.id)) { Alert.alert('In group', `${t.name} is already in a selected group`); return; }
+    if (onBillTestIds.has(t.id)) { Alert.alert('Already billed', `${t.name} is already on this bill`); return; }
     if (pickedTests[t.id]) {
       setPickedTests(prev => { const n = {...prev}; delete n[t.id]; return n; });
     } else {
@@ -343,6 +368,7 @@ export default function NewBill() {
   const sampleKeys = sampleGroups.map(g => g.key);
   const sampleKeysKey = sampleKeys.join(',');
   useEffect(() => {
+    if (editBill) return;   // edit mode: the server assigns, joining an existing tube where it can
     if (!patient?.barcode || sampleKeys.length === 0) {
       if (sampleKeys.length === 0) { setAccessions({}); setTouchedAccessionIds(new Set()); }
       return;
@@ -525,6 +551,87 @@ export default function NewBill() {
   };
 
   // Generate bill
+  // Put the current picks on the bill being edited. The server prices them
+  // against the bill's own organization, gives a test that joins a tube already
+  // drawn for this bill that tube's accession number, and posts the difference
+  // to the organization's ledger when the bill sits on its credit statement.
+  const addToBill = async () => {
+    if (!editBill) return;
+    const hasPicks = Object.keys(pickedTests).length > 0 || Object.keys(pickedGroups).length > 0;
+    if (!hasPicks) { Alert.alert('Error', 'Add at least one test'); return; }
+    setEditBusy(true);
+    const body = JSON.stringify({
+      test_ids:  Object.keys(pickedTests).map(Number),
+      group_ids: Object.keys(pickedGroups).map(Number),
+      // only a hand-typed number is sent; anything left blank is the server's to assign
+      accessions: Object.fromEntries(sampleGroups.flatMap(g =>
+        (touchedAccessionIds.has(g.key) && (accessions[g.key] ?? '').trim())
+          ? g.testIds.map(id => [String(id), (accessions[g.key] ?? '').trim()])
+          : [])),
+    });
+    try {
+      const pre = await fetch(`${API_BASE}/api/billing/bills/${editBill.id}/items?dry_run=true`, {
+        method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' }, body });
+      const sum = await pre.json();
+      if (!pre.ok) throw new Error(sum.detail ?? 'Could not price these tests');
+      const lines = (sum.added ?? []).map((a: any) => `• ${a.test_name}${a.price ? '  ' + inr(a.price) : ''}`).join('\n');
+      const ledger = sum.ledger_change > 0 ? `\n\n${editBill.organization_name ?? orgName}'s ledger: + ${inr(sum.ledger_change)}` : '';
+      Alert.alert(
+        `Add to ${editBill.bill_no}?`,
+        `${lines}\n\nTotal ${inr(sum.old_total)} → ${inr(sum.new_total)}\nPaid ${inr(sum.paid)} · Due ${inr(sum.new_due)}${ledger}`,
+        [
+          { text: 'Cancel', style: 'cancel', onPress: () => setEditBusy(false) },
+          { text: 'Add', onPress: async () => {
+              try {
+                const res = await fetch(`${API_BASE}/api/billing/bills/${editBill.id}/items`, {
+                  method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' }, body });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail ?? 'Could not add');
+                setEditBill(data);
+                setPickedTests({}); setPickedGroups({}); setAccessions({}); setTouchedAccessionIds(new Set());
+                Alert.alert('Added', `${editBill.bill_no} is now ${inr(data.total)}`);
+              } catch (e: any) { Alert.alert('Error', e.message); }
+              finally { setEditBusy(false); }
+            } },
+        ]);
+    } catch (e: any) { Alert.alert('Error', e.message); setEditBusy(false); }
+  };
+
+  // Take one line off the bill — same endpoint and same rules the Bills screen
+  // uses: admin only, collected/received only, money and ledger follow.
+  const removeFromBill = async (item: any) => {
+    if (!editBill) return;
+    setEditBusy(true);
+    try {
+      const pre = await fetch(`${API_BASE}/api/billing/bills/${editBill.id}/items/${item.id}/remove?dry_run=true`, {
+        method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      const sum = await pre.json();
+      if (!pre.ok) throw new Error(sum.detail ?? 'Could not remove');
+      const refund = sum.refund > 0 ? `\n\nRefund to patient: ${inr(sum.refund)}` : '';
+      const ledger = sum.ledger_change ? `\n${editBill.organization_name ?? orgName}'s ledger: ${sum.ledger_change > 0 ? '+ ' : '– '}${inr(Math.abs(sum.ledger_change))}` : '';
+      const warn = sum.reported ? '\n\n⚠ This test already has a report.' : '';
+      Alert.alert(
+        `Remove ${sum.label}?`,
+        `Total ${inr(sum.old_total)} → ${inr(sum.new_total)}${refund}${ledger}${warn}`,
+        [
+          { text: 'Cancel', style: 'cancel', onPress: () => setEditBusy(false) },
+          { text: 'Remove', style: 'destructive', onPress: async () => {
+              try {
+                const res = await fetch(`${API_BASE}/api/billing/bills/${editBill.id}/items/${item.id}/remove`, {
+                  method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail ?? 'Could not remove');
+                setEditBill(data);
+                Alert.alert('Removed', sum.refund > 0
+                  ? `${sum.label} removed · refund ${inr(sum.refund)}`
+                  : `${sum.label} removed · now ${inr(data.total)}`);
+              } catch (e: any) { Alert.alert('Error', e.message); }
+              finally { setEditBusy(false); }
+            } },
+        ]);
+    } catch (e: any) { Alert.alert('Error', e.message); setEditBusy(false); }
+  };
+
   const generate = async () => {
     if (!patientId) { Alert.alert('Error', 'Select a patient'); return; }
     const hasItems = Object.keys(pickedTests).length > 0 || Object.keys(pickedGroups).length > 0;
@@ -680,18 +787,68 @@ export default function NewBill() {
           <Text style={styles.sectionHeaderIcon}>🧑‍⚕️</Text>
           <Text style={styles.sLabel}>PATIENT</Text>
         </View>
-        <TouchableOpacity style={styles.selector} onPress={() => setShowPatientModal(true)}>
-          <Text style={patient ? styles.selVal : styles.selPh} numberOfLines={1}>
-            {patient ? `${patient.patient_name}  ·  ${patient.barcode}` : 'Select patient...'}
-          </Text>
-          <Text style={styles.arrow}>▾</Text>
-        </TouchableOpacity>
+        {editBill ? (
+          <View style={styles.editBanner}>
+            <Text style={styles.editBannerTitle}>✎ Editing {editBill.bill_no}</Text>
+            <Text style={styles.editBannerSub}>
+              {editBill.patient_name} · {editBill.items?.length ?? 0} test(s)
+            </Text>
+            <Text style={styles.editBannerSub}>
+              Total {inr(editBill.total)} · Paid {inr(editBill.paid)} · Due {inr(Math.max(0, (editBill.total || 0) - (editBill.paid || 0)))}
+            </Text>
+            <TouchableOpacity style={styles.editDoneBtn} onPress={() => router.replace('/(lab)/bills')}>
+              <Text style={styles.editDoneText}>← Done — back to Bills</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity style={styles.selector} onPress={() => setShowPatientModal(true)}>
+            <Text style={patient ? styles.selVal : styles.selPh} numberOfLines={1}>
+              {patient ? `${patient.patient_name}  ·  ${patient.barcode}` : 'Select patient...'}
+            </Text>
+            <Text style={styles.arrow}>▾</Text>
+          </TouchableOpacity>
+        )}
         {patient && (
           <Text style={[styles.billingTo, { color: orgId ? '#6366f1' : '#64748B' }]}>
             {orgId ? '🏥' : '🚶'} Billing to: {orgName}
           </Text>
         )}
       </View>
+
+      {/* ALREADY ON THIS BILL — edit mode only */}
+      {editBill && (
+        <View style={styles.sectionCard}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionHeaderIcon}>🧾</Text>
+            <Text style={styles.sLabel}>ALREADY ON THIS BILL ({editBill.items?.length ?? 0})</Text>
+          </View>
+          {(editBill.items ?? []).map((it: any) => {
+            const removable = ['collected', 'received'].includes(String(it.status ?? 'collected').toLowerCase());
+            return (
+              <View key={it.id} style={styles.onBillRow}>
+                {removable ? (
+                  <TouchableOpacity style={styles.onBillRemove} disabled={editBusy} onPress={() => removeFromBill(it)}>
+                    <Text style={styles.onBillRemoveText}>×</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.onBillLocked}><Text style={styles.onBillLockedText}>🔒</Text></View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.onBillName}>{it.test_name}</Text>
+                  <Text style={styles.onBillSub}>
+                    {String(it.status ?? '')}{it.accession_number ? `  ·  ${it.accession_number}` : ''}
+                    {it.package_name ? `  ·  ${it.package_name}` : ''}
+                  </Text>
+                </View>
+                <Text style={styles.onBillPrice}>{inr(it.price)}</Text>
+              </View>
+            );
+          })}
+          <Text style={styles.editHint}>
+            A test that has moved past Received shows 🔒 and can no longer be removed.
+          </Text>
+        </View>
+      )}
 
       {/* TESTS */}
       {patientId && (
@@ -910,10 +1067,15 @@ export default function NewBill() {
                     ))}
                   </View>
                 )}
+                {editBill && (
+                  <Text style={styles.editHint}>
+                    Leave the accession number blank and it is assigned on adding — a test that shares a tube with one already on this bill takes that tube's number.
+                  </Text>
+                )}
                 <View style={styles.divider} />
 
                 {/* Discount — lab admin only */}
-                {allowDiscount && (
+                {!editBill && allowDiscount && (
                   <View style={{ marginBottom: 10 }}>
                     <Text style={styles.discLabel}>DISCOUNT (Admin only)</Text>
                     <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -940,7 +1102,7 @@ export default function NewBill() {
                 </View>
 
                 {/* Credit toggle */}
-                {orgId && (
+                {!editBill && orgId && (
                   <View style={styles.creditRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.creditLbl}>
@@ -955,9 +1117,18 @@ export default function NewBill() {
                   </View>
                 )}
 
+                {editBill && hasItems && (
+                  <Text style={styles.editHint}>
+                    New total about {inr((editBill.total || 0) + subtotal)}. A percent discount on this bill is re-applied when the tests are added — the confirmation shows the exact figure.
+                  </Text>
+                )}
                 <TouchableOpacity style={[styles.generateBtn, !hasItems && { opacity: 0.4 }]}
-                  onPress={generate} disabled={saving || !hasItems}>
-                  {saving ? <ActivityIndicator color="#fff" /> : <Text style={styles.generateText}>Generate Bill  ·  {inr(total)}</Text>}
+                  onPress={editBill ? addToBill : generate} disabled={saving || editBusy || !hasItems}>
+                  {(saving || editBusy) ? <ActivityIndicator color="#fff" /> : (
+                    <Text style={styles.generateText}>
+                      {editBill ? `Add to ${editBill.bill_no}  ·  + ${inr(subtotal)}` : `Generate Bill  ·  ${inr(total)}`}
+                    </Text>
+                  )}
                 </TouchableOpacity>
               </View>
             </View>
@@ -1232,6 +1403,20 @@ const styles = StyleSheet.create({
   totalVal:       { color: '#0F172A', fontSize: 13, fontWeight: '600' },
   creditRow:      { flexDirection: 'row', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E2E8F0' },
   creditLbl:      { color: '#94A3B8', fontSize: 13 },
+  editBanner:     { backgroundColor: '#F9731610', borderWidth: 1, borderColor: '#F9731640', borderRadius: 12, padding: 12 },
+  editBannerTitle:{ color: '#C2410C', fontSize: 15, fontWeight: 'bold' },
+  editBannerSub:  { color: '#64748B', fontSize: 12, marginTop: 2 },
+  editDoneBtn:    { marginTop: 10, alignSelf: 'flex-start', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#fff' },
+  editDoneText:   { color: '#475569', fontSize: 12, fontWeight: '700' },
+  editHint:       { color: '#94A3B8', fontSize: 11, marginTop: 8, lineHeight: 15 },
+  onBillRow:      { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
+  onBillRemove:   { width: 26, height: 26, borderRadius: 7, backgroundColor: '#EF444418', alignItems: 'center', justifyContent: 'center' },
+  onBillRemoveText:{ color: '#EF4444', fontSize: 16, fontWeight: 'bold' },
+  onBillLocked:   { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+  onBillLockedText:{ fontSize: 12 },
+  onBillName:     { color: '#0F172A', fontSize: 13, fontWeight: '600' },
+  onBillSub:      { color: '#94A3B8', fontSize: 11, marginTop: 1, textTransform: 'capitalize' },
+  onBillPrice:    { color: '#475569', fontSize: 13, fontWeight: '700' },
   generateBtn:    { marginTop: 14, padding: 15, borderRadius: 12, backgroundColor: '#F97316', alignItems: 'center' },
   generateText:   { color: '#fff', fontSize: 15, fontWeight: 'bold' },
   creditInfoBox:  { backgroundColor: '#F59E0B15', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#F59E0B33', marginVertical: 8 },

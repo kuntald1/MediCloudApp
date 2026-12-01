@@ -65,30 +65,59 @@ export default function DeletedTests() {
     setTimeout(apply, 100);
   };
 
-  const renderRow = ({ item: r }: { item: any }) => {
-    const c = STAGE_COLOR[r.status] ?? '#64748B';
-    return (
-      <View style={styles.card}>
-        <View style={styles.cardTop}>
-          <Text style={styles.billNo}>{r.bill_no}</Text>
-          <Text style={styles.amount}>– {inr(r.amount)}</Text>
-        </View>
-        <View style={styles.nameRow}>
-          <Text style={styles.testName}>{r.name}</Text>
-          {r.is_group ? <Text style={styles.grpPill}>GROUP</Text> : null}
-          {r.kind === 'bill_cancelled' ? <Text style={styles.cancelPill}>BILL CANCELLED</Text> : null}
-          {r.status ? <Text style={[styles.stagePill, { color: c, backgroundColor: c + '1A' }]}>{String(r.status).replace('_', ' ')}</Text> : null}
-        </View>
-        {(r.is_group || r.kind === 'bill_cancelled') ? <Text style={styles.members}>{(r.members ?? []).join(', ')}</Text> : null}
-        <Text style={styles.meta}>👤 {r.patient_name ?? '—'}  ·  <Text style={styles.code}>{r.barcode ?? '—'}</Text>{r.accession_number ? <Text style={styles.code}>  ·  {r.accession_number}</Text> : null}</Text>
-        <Text style={styles.meta}>🏢 {r.franchise} · {r.branch}</Text>
-        <View style={styles.byBox}>
-          <Text style={styles.byText}>🗑 {when(r.deleted_at)}{r.deleted_by ? `  ·  by ${r.deleted_by}` : ''}</Text>
-          {r.reason ? <Text style={styles.reason}>“{r.reason}”</Text> : null}
-        </View>
+  // Several tests taken off the same patient's bill are one event to the person
+  // reading this — one card, with the money added up, instead of a card each.
+  // A cancelled bill already lists its tests, so it is left alone.
+  const grouped = (() => {
+    const out: any[] = [], at = new Map<string, any>();
+    rows.forEach(r => {
+      if (r.kind !== 'test_deleted') { out.push({ ...r, tests: [r] }); return; }
+      const key = `${r.bill_no}|${r.barcode ?? r.patient_id}`;
+      const seen = at.get(key);
+      if (!seen) { const g = { ...r, tests: [r] }; at.set(key, g); out.push(g); return; }
+      seen.tests.push(r);
+      seen.amount = Math.round((seen.amount + r.amount) * 100) / 100;
+      if (r.deleted_at && (!seen.deleted_at || new Date(r.deleted_at) > new Date(seen.deleted_at))) seen.deleted_at = r.deleted_at;
+    });
+    return out;
+  })();
+
+  const renderRow = ({ item: r }: { item: any }) => (
+    <View style={styles.card}>
+      <View style={styles.cardTop}>
+        <Text style={styles.billNo}>{r.bill_no}</Text>
+        <Text style={styles.amount}>– {inr(r.amount)}</Text>
       </View>
-    );
-  };
+      {r.tests.length > 1 ? <Text style={styles.manyTag}>{r.tests.length} TESTS REMOVED</Text> : null}
+      {r.tests.map((t: any, ti: number) => {
+        const c = STAGE_COLOR[t.status] ?? '#64748B';
+        return (
+          <View key={t.id ?? ti} style={r.tests.length > 1 ? { marginBottom: 6 } : undefined}>
+            <View style={styles.nameRow}>
+              <Text style={styles.testName}>{t.name}</Text>
+              {t.is_group ? <Text style={styles.grpPill}>GROUP</Text> : null}
+              {t.kind === 'bill_cancelled' ? <Text style={styles.cancelPill}>BILL CANCELLED</Text> : null}
+              {t.status ? <Text style={[styles.stagePill, { color: c, backgroundColor: c + '1A' }]}>{String(t.status).replace('_', ' ')}</Text> : null}
+              {r.tests.length > 1 ? <Text style={styles.lineAmt}>– {inr(t.amount)}</Text> : null}
+            </View>
+            {(t.is_group || t.kind === 'bill_cancelled') ? <Text style={styles.members}>{(t.members ?? []).join(', ')}</Text> : null}
+            {t.accession_number ? <Text style={styles.code}>{t.accession_number}</Text> : null}
+          </View>
+        );
+      })}
+      <Text style={styles.meta}>👤 {r.patient_name ?? '—'}  ·  <Text style={styles.code}>{r.barcode ?? '—'}</Text></Text>
+      <Text style={styles.meta}>🏢 {r.franchise} · {r.branch}</Text>
+      <View style={styles.byBox}>
+        {[...new Set(r.tests.map((t: any) => t.deleted_by).filter(Boolean))].map((nm: any) => (
+          <Text key={nm} style={styles.byText}>🗑 {when(r.deleted_at)}  ·  by {nm}</Text>
+        ))}
+        {r.tests.every((t: any) => !t.deleted_by) ? <Text style={styles.byText}>🗑 {when(r.deleted_at)}</Text> : null}
+        {[...new Set(r.tests.map((t: any) => t.reason).filter(Boolean))].map((rs: any) => (
+          <Text key={rs} style={styles.reason}>“{rs}”</Text>
+        ))}
+      </View>
+    </View>
+  );
 
   return (
     <View style={styles.container}>
@@ -145,7 +174,7 @@ export default function DeletedTests() {
       )}
 
       {loading ? <ActivityIndicator color="#17B9A1" size="large" style={{ marginTop: 48 }} /> : (
-        <FlatList data={rows} keyExtractor={(r, i) => String(r.id ?? i)} renderItem={renderRow}
+        <FlatList data={grouped} keyExtractor={(r, i) => `${r.kind}-${r.id ?? i}`} renderItem={renderRow}
           contentContainerStyle={{ paddingBottom: 32 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#17B9A1" />}
           ListEmptyComponent={<View style={styles.empty}><Text style={styles.emptyIcon}>🗑</Text><Text style={styles.emptyText}>No deleted tests</Text></View>}
@@ -211,6 +240,8 @@ const styles = StyleSheet.create({
   stagePill:     { fontSize: 10, fontWeight: '800', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, overflow: 'hidden', textTransform: 'capitalize' },
   cancelPill:    { color: '#475569', backgroundColor: '#64748B24', fontSize: 9.5, fontWeight: '800', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 10, overflow: 'hidden' },
   members:       { color: '#94A3B8', fontSize: 11.5, marginBottom: 4 },
+  manyTag:       { color: '#EF4444', fontSize: 10.5, fontWeight: 'bold', letterSpacing: 0.6, marginBottom: 5 },
+  lineAmt:       { color: '#94A3B8', fontSize: 11.5 },
   meta:          { color: '#64748B', fontSize: 12, marginTop: 3 },
   code:          { color: '#6366F1', fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', fontSize: 11.5 },
   byBox:         { backgroundColor: '#F8FAFC', borderRadius: 8, padding: 8, marginTop: 8 },
