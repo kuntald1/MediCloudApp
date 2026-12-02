@@ -1,4 +1,4 @@
-import { authHeader, API_BASE, getToken } from '../../../src/utils/auth';
+import { authHeader, API_BASE, getToken, getUser } from '../../../src/utils/auth';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
@@ -6,19 +6,27 @@ import {
   View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator,
   RefreshControl, Modal, ScrollView, TextInput, Alert, Switch,
 } from 'react-native';
+import MergedEditor from '../../components/MergedEditor';
 
 interface PendingReport {
   id: number; barcode: string; patient_name: string; age?: number | null; gender?: string;
   status: string; needs_history: boolean; assigned_doctor_id?: number | null;
   organization_id?: number | null; created_at: string; accession_numbers?: string[]; test_names?: string[];
 }
-interface Param { name: string; value: number | string; unit?: string; ref_min?: number; ref_max?: number; flag?: string; param?: string; calculated?: boolean; flag_manual?: boolean; added?: boolean; }
+interface Param { name: string; value: number | string; unit?: string; ref_min?: number; ref_max?: number; flag?: string; param?: string; calculated?: boolean; flag_manual?: boolean; added?: boolean;
+  // report-view rows carry the sub-group heading they sit under (printed once)
+  // and, for age/sex-banded tests, the range as text instead of min–max.
+  heading?: string | null; ref_text?: string | null; }
 interface ResultItem { id: number; test_name: string; status: string; created_at: string; accession_number?: string; note?: string | null; parsed_data?: { protocol?: string; parameters?: Param[] }; }
 interface HistoryTrail { id: number; asked_for: string[]; note?: string | null; status: string; answer?: string | null; answer_checklist?: string[]; created_at: string; answered_at?: string | null; }
+/** One billed test, with its own sign-off state. */
+interface BilledTest { test_id: number | null; name: string; status: string; accession_number?: string | null; }
+/** One block of the report as it prints — the unit the doctor signs. */
+interface Panel { title: string; accession?: string | null; test_id?: number | null; result_ids: number[]; parameters: Param[]; }
 interface ReportDetail extends PendingReport {
   doctor_name?: string; clinical_history?: string; history_checklist?: Record<string, boolean>;
   validated_by?: number; validated_at?: string;
-  results?: ResultItem[]; open_history_request?: any; history_trail?: HistoryTrail[];
+  results?: ResultItem[]; tests?: BilledTest[]; open_history_request?: any; history_trail?: HistoryTrail[];
 }
 
 // Same checklist keys used on the lab side's History Needed screen — keep in sync.
@@ -28,27 +36,19 @@ const CHECKLIST_LABELS: Record<string, string> = {
 };
 
 const FLAG_COLOR: Record<string, string> = { H: '#EF4444', L: '#3B82F6' };
-const FLAG_OPTIONS = [
-  { label: 'Normal', value: '' },
-  { label: 'High',   value: 'H' },
-  { label: 'Low',    value: 'L' },
-];
 const POLL_MS = 8000;
+
+// Admins can look at every report, but only a doctor validates — their
+// signature is what goes on it.
+const isAdminUser = ['super_admin', 'lab_admin'].includes(String(getUser()?.role ?? '').toLowerCase());
+
+// A block's own identity. A tube with a single test has no test id to tell its
+// block apart, so the accession and the title carry it.
+const pnKey = (pn: Panel, i: number) => `${pn.accession || 'p'}|${pn.test_id ?? pn.title ?? i}`;
 
 const fmtDate = (iso?: string | null) => iso ? new Date(iso).toLocaleString('en-IN', {
   day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true,
 }) : '—';
-
-// What the server needs for one edited row. `param` (the analyser code) and
-// `calculated` (VLDL / lipid ratios) must travel too, or a saved calculated row
-// can't be refreshed by Calculate later.
-const toPayload = (p: any) => ({
-  param: p.param, name: p.name,
-  value: isNaN(Number(p.value)) || String(p.value).trim() === '' ? p.value : Number(p.value),
-  unit: p.unit, ref_min: p.ref_min, ref_max: p.ref_max, flag: p.flag || undefined,
-  flag_manual: p.flag_manual || undefined, calculated: p.calculated || undefined,
-  added: p.added || undefined,
-});
 
 export default function ReportValidate() {
   const [items, setItems]           = useState<PendingReport[]>([]);
@@ -66,12 +66,12 @@ export default function ReportValidate() {
   const [note, setNote]                     = useState('');
   const [pdfLoading, setPdfLoading]         = useState<number | null>(null);
 
-  // Editing a single result's parameters/note (lab-report-style, doctor may
-  // correct a value before validating)
-  const [editingResultId, setEditingResultId] = useState<number | null>(null);
-  const [editParams, setEditParams]           = useState<Param[]>([]);
-  const [editNote, setEditNote]               = useState('');
-  const [savingEdit, setSavingEdit]           = useState(false);
+  // One block per billed test, the way the report prints, so the doctor can
+  // sign off creatinine without waiting on the sodium that needs more history.
+  const [panels, setPanels]       = useState<Panel[] | null>(null);  // null = loading
+  const [editKey, setEditKey]     = useState<string | null>(null);   // which block is open for editing
+  const [mhTest, setMhTest]       = useState<{ test_id: number | null; name: string } | null>(null);
+  const [panelTick, setPanelTick] = useState(0);                     // bump to reload after a save
 
   const fetchPending = useCallback(async () => {
     try {
@@ -93,6 +93,7 @@ export default function ReportValidate() {
 
   const openReview = async (id: number) => {
     setSelLoading(true); setPanel('review'); setChecklist({}); setNote(''); setSel(null);
+    setPanels(null); setEditKey(null); setMhTest(null);
     try {
       const res  = await fetch(`${API_BASE}/api/reports/${id}`, { headers: authHeader() });
       const data = await res.json();
@@ -102,121 +103,91 @@ export default function ReportValidate() {
     finally { setSelLoading(false); }
   };
 
-  const closeReview = () => { setSel(null); setPanel('review'); setEditingResultId(null); };
+  const closeReview = () => { setSel(null); setPanel('review'); setEditKey(null); setMhTest(null); };
 
-  // Download the result PDF with auth token → open share sheet
-  const viewPDF = async (resultId: number, barcode: string) => {
-    setPdfLoading(resultId);
+  // The results the report is built from; outsourced ones come as their own
+  // attachments, not as pages of this PDF.
+  const resultIds = (sel?.results ?? []).filter(r => r.id != null && r.status !== 'outsource').map(r => r.id);
+  const idsKey = resultIds.join(',');
+
+  useEffect(() => {
+    if (!sel || !idsKey) { setPanels(sel ? [] : null); return; }
+    let live = true;
+    setPanels(null);
+    fetch(`${API_BASE}/api/results/report-view?ids=${idsKey}`, { headers: authHeader() })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (live) setPanels((d && Array.isArray(d.panels)) ? d.panels : []); })
+      .catch(() => { if (live) setPanels([]); });
+    return () => { live = false; };
+  }, [idsKey, panelTick]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Which billed tests are already signed off — their block shows the badge
+  // instead of the buttons.
+  const reportedTestIds = new Set((sel?.tests ?? []).filter(t => t.status === 'reported').map(t => t.test_id));
+
+  // Pull the open report again. The editor diffs what the doctor typed against
+  // each result's STORED parameters, which it reads from sel.results — so after
+  // a save those have to be refreshed, or a second edit of the same test would
+  // write the pre-save values back over the first one.
+  const reloadDetail = async (): Promise<boolean> => {
+    if (!sel) return false;
+    try {
+      const res = await fetch(`${API_BASE}/api/reports/${sel.id}`, { headers: authHeader() });
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data) return false;
+      setSel(data); setPanelTick(t => t + 1);
+      return true;
+    } catch { return false; }
+  };
+
+  // Download the report PDF with the auth token → open the share sheet. One
+  // test of a shared tube prints on its own; without a test id it is the whole
+  // report, exactly as the web's View PDF does it.
+  const viewPDF = async (testId: number | null, title: string, tag: number) => {
+    if (!idsKey) { Alert.alert('Report', 'Nothing to show yet'); return; }
+    setPdfLoading(tag);
     try {
       const tok = getToken();
-      const fileUri = FileSystem.cacheDirectory + `Report_${barcode}_${resultId}.pdf`;
+      const safe = String(title || 'Report').replace(/[^A-Za-z0-9]+/g, '_').slice(0, 40);
+      const fileUri = FileSystem.cacheDirectory + `Report_${sel?.barcode ?? ''}_${safe}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/${resultId}/pdf`, fileUri,
-        { headers: { Authorization: `Bearer ${tok}` } }
+        `${API_BASE}/api/results/combined-pdf?ids=${idsKey}&with_header=true`
+          + (testId != null ? `&test_id=${testId}` : ''),
+        fileUri, { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Report not accessible'); return; }
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: `Report ${barcode}` });
+        await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: title || `Report ${sel?.barcode ?? ''}` });
       } else { Alert.alert('Saved', dl.uri); }
     } catch (e: any) { Alert.alert('Error', e.message); }
     finally { setPdfLoading(null); }
   };
 
-  const [calcBusy, setCalcBusy]   = useState(false);
-  const [calcDirty, setCalcDirty] = useState(false);   // a value was edited since the last Calculate
-
-  const [addList, setAddList] = useState<Param[] | null>(null);   // rows offered by "+ Add parameter"
-
-  // Declared parameters the form has no row for (manual-entry ones like Myeloid,
-  // or a row just removed) come back from the server as blank rows.
-  const loadMissing = async (resultId: number, rows: Param[]): Promise<Param[]> => {
-    try {
-      const res = await fetch(`${API_BASE}/api/results/${resultId}/missing-parameters`, {
-        method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ parameters: rows.map(toPayload) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      return res.ok ? (data.parameters ?? []) : [];
-    } catch { return []; }
-  };
-  const startEditResult = (r: ResultItem) => {
-    const base = (r.parsed_data?.parameters ?? []).map(p => ({ ...p }));
-    setEditingResultId(r.id);
-    setEditParams(base);
-    setEditNote(r.note ?? '');
-    setCalcDirty(false);
-    setAddList(null);
-    loadMissing(r.id, base).then(extra =>
-      setEditParams(prev => [...prev, ...extra.filter(e => !prev.some(p => p.name === e.name))]));
-  };
-  const cancelEditResult = () => setEditingResultId(null);
-  const removeEditParam = (i: number) => {
-    setEditParams(prev => prev.filter((_, idx) => idx !== i));
-    setCalcDirty(true); setAddList(null);
-  };
-  const openAddParam = async (resultId: number) => setAddList(await loadMissing(resultId, editParams));
-  const addEditParam = (row: Param) => { setEditParams(prev => [...prev, row]); setAddList(null); };
-
-  const setEditParamValue = (i: number, v: string) => {
-    setCalcDirty(true);
-    setEditParams(prev => prev.map((p, idx) => idx === i ? { ...p, value: v } : p));
-  };
-  const setEditParamFlag = (i: number, flag: string) =>   // a hand-picked flag survives Calculate
-    setEditParams(prev => prev.map((p, idx) => idx === i ? { ...p, flag, flag_manual: true } : p));
-
-  // Recompute VLDL / lipid ratios from the values as typed (nothing is saved until Save).
-  const calculate = async (resultId: number) => {
-    setCalcBusy(true);
-    try {
-      const res = await fetch(`${API_BASE}/api/results/${resultId}/calculate`, {
-        method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ parameters: editParams.map(toPayload) }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail ?? 'Calculate failed');
-      setEditParams(data.parameters);
-      setCalcDirty(false);
-    } catch (e: any) { Alert.alert('Calculate', e.message); }
-    finally { setCalcBusy(false); }
-  };
-
-  const saveEditResult = async (resultId: number) => {
-    setSavingEdit(true);
-    try {
-      const payload = {
-        parameters: editParams.map(toPayload),
-        note: editNote,
-      };
-      const res  = await fetch(`${API_BASE}/api/results/${resultId}`, {
-        method: 'PUT',
-        headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail ?? 'Could not save changes');
-      // Merge the updated parameters/note back onto the currently-open report
-      setSel(prev => prev ? {
-        ...prev,
-        results: (prev.results ?? []).map(r => r.id === resultId
-          ? { ...r, parsed_data: data.parsed_data ?? r.parsed_data, note: data.note ?? editNote }
-          : r),
-      } : prev);
-      setEditingResultId(null);
-      Alert.alert('✅ Saved', 'Result updated');
-    } catch (e: any) {
-      Alert.alert('Error', e.message);
-    } finally { setSavingEdit(false); }
-  };
-
-  const validateReport = async () => {
+  // Signs off ONE billed test, or — with no test id — everything still open on
+  // the report. Sending the test ids matters for more than tidiness: the server
+  // refuses a whole-report validate while any history request is open, so
+  // without them one sodium waiting on history would keep the doctor from
+  // signing anything at all on that tube.
+  const validateReport = async (testId: number | null = null) => {
     if (!sel) return;
     setValidating(true);
     try {
-      const res  = await fetch(`${API_BASE}/api/reports/${sel.id}/validate`, { method: 'POST', headers: authHeader() });
+      const res  = await fetch(`${API_BASE}/api/reports/${sel.id}/validate`, {
+        method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ test_ids: testId != null ? [testId] : [] }),
+      });
       const data = await res.json();
       if (res.ok && data.ok) {
-        Alert.alert('✅ Validated', 'Report has been validated and sent for reporting.');
-        closeReview();
+        if (testId != null) {
+          // One test signed leaves the rest of the report to go through, so the
+          // sheet stays open on the reloaded report instead of sending the
+          // doctor back to the list to find the same patient again.
+          Alert.alert('✅ Validated', 'Test validated.');
+          if (!(await reloadDetail())) closeReview();
+        } else {
+          Alert.alert('✅ Validated', 'Report has been validated and sent for reporting.');
+          closeReview();
+        }
         fetchPending();
       } else {
         Alert.alert('Error', data.detail ?? 'Could not validate report');
@@ -237,16 +208,20 @@ export default function ReportValidate() {
     try {
       const res  = await fetch(`${API_BASE}/api/reports/${sel.id}/need-history`, {
         method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ checklist: checked, note: note.trim() || null }),
+        // Naming the test holds only that test; an empty list holds the whole
+        // report, the way every request made before per-test holds did.
+        body: JSON.stringify({ checklist: checked, note: note.trim() || null,
+                               test_ids: mhTest && mhTest.test_id != null ? [mhTest.test_id] : [] }),
       });
       const data = await res.json();
       if (res.ok && data.ok) {
         // Mirrors the web behaviour: patients under a franchise get a WhatsApp
         // notification (org_notified), patients under a branch only get the
         // lab notification bell.
-        Alert.alert('✅ Request sent', data.org_notified
-          ? 'The franchise has been notified via WhatsApp.'
-          : 'The lab has been notified.');
+        Alert.alert('✅ Request sent', (mhTest ? `${mhTest.name} is held. ` : '')
+          + (data.org_notified
+            ? 'The franchise has been notified via WhatsApp.'
+            : 'The lab has been notified.'));
         closeReview();
         fetchPending();
       } else {
@@ -323,22 +298,43 @@ export default function ReportValidate() {
 
                 {/* Results */}
                 <Text style={styles.sectionLabel}>Results</Text>
-                {(sel.results ?? []).map(r => {
-                  const isEditing = editingResultId === r.id;
+                {panels === null && <ActivityIndicator color="#17B9A1" style={{ marginVertical: 14 }} />}
+                {panels && panels.length === 0 && (
+                  <Text style={{ color: '#475569', fontSize: 13, marginTop: 8 }}>No results yet</Text>
+                )}
+                {panels && panels.map((pn, pi) => {
+                  const key  = pnKey(pn, pi);
+                  const done = pn.test_id != null && reportedTestIds.has(pn.test_id);
+                  const isEditing = editKey === key;
                   return (
-                    <View key={r.id} style={[styles.resultCard, isEditing && styles.resultCardEditing]}>
+                    <View key={key} style={[styles.resultCard, isEditing && styles.resultCardEditing]}>
                       <View style={styles.resultHeader}>
                         <Text style={styles.resultName} numberOfLines={2}>
-                          {r.test_name}{r.accession_number ? <Text style={styles.accessionTag}>  ·  {r.accession_number}</Text> : null}
+                          {pn.title}
+                          {pn.accession ? <Text style={styles.accessionTag}>  ·  {pn.accession}</Text> : null}
                         </Text>
+                        {done && (
+                          <View style={styles.doneBadge}><Text style={styles.doneBadgeText}>✓ VALIDATED</Text></View>
+                        )}
                         {!isEditing && (
-                          <View style={{ flexDirection: 'row', gap: 8 }}>
-                            <TouchableOpacity style={styles.editResultBtn} onPress={() => startEditResult(r)}>
+                          <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                            <TouchableOpacity style={styles.editResultBtn} onPress={() => setEditKey(key)}>
                               <Text style={styles.editResultBtnText}>✎ Edit</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[styles.pdfBtn, { flex: 1 }]} onPress={() => viewPDF(r.id, sel.barcode)} disabled={pdfLoading === r.id}>
-                              <Text style={styles.pdfBtnText}>{pdfLoading === r.id ? 'Loading…' : '📄 View Full Report (PDF)'}</Text>
+                            <TouchableOpacity style={styles.pdfBtn} onPress={() => viewPDF(pn.test_id ?? null, pn.title, pi)} disabled={pdfLoading === pi}>
+                              <Text style={styles.pdfBtnText}>{pdfLoading === pi ? 'Loading…' : '📄 PDF'}</Text>
                             </TouchableOpacity>
+                            {!isAdminUser && !done && (
+                              <TouchableOpacity style={styles.testValidateBtn} onPress={() => validateReport(pn.test_id ?? null)} disabled={validating}>
+                                <Text style={styles.testValidateBtnText}>✓ Validate</Text>
+                              </TouchableOpacity>
+                            )}
+                            {!done && (
+                              <TouchableOpacity style={styles.testHistoryBtn} disabled={validating}
+                                onPress={() => { setMhTest({ test_id: pn.test_id ?? null, name: pn.title }); setChecklist({}); setNote(''); setPanel('history'); }}>
+                                <Text style={styles.testHistoryBtnText}>Need History</Text>
+                              </TouchableOpacity>
+                            )}
                           </View>
                         )}
                       </View>
@@ -352,89 +348,56 @@ export default function ReportValidate() {
                             <Text style={[styles.paramHeaderText, { flex: 1.2 }]}>RANGE</Text>
                             <Text style={[styles.paramHeaderText, { flex: 0.6, textAlign: 'right' }]}>FLAG</Text>
                           </View>
-                          {(r.parsed_data?.parameters ?? []).map((p, idx) => (
-                            <View key={idx} style={styles.paramRow}>
-                              <Text style={[styles.paramText, { flex: 1.6, fontWeight: '600', color: '#0F172A' }]}>{p.name}</Text>
-                              <Text style={[styles.paramText, { flex: 1 }]}>{p.value}</Text>
-                              <Text style={[styles.paramText, { flex: 0.8 }]}>{p.unit ?? '—'}</Text>
-                              <Text style={[styles.paramText, { flex: 1.2 }]}>{p.ref_min ?? '—'}–{p.ref_max ?? '—'}</Text>
-                              <Text style={[styles.paramText, { flex: 0.6, textAlign: 'right', color: FLAG_COLOR[p.flag ?? ''] ?? '#94A3B8', fontWeight: '700' }]}>{p.flag ?? '—'}</Text>
+                          {(pn.parameters ?? []).map((p, idx) => (
+                            <View key={idx}>
+                              {p.heading ? <Text style={styles.paramHeading}>{p.heading}</Text> : null}
+                              <View style={styles.paramRow}>
+                                <Text style={[styles.paramText, { flex: 1.6, fontWeight: '600', color: '#0F172A' }]}>{p.name}</Text>
+                                <Text style={[styles.paramText, { flex: 1 }]}>{String(p.value ?? '—')}</Text>
+                                <Text style={[styles.paramText, { flex: 0.8 }]}>{p.unit ?? '—'}</Text>
+                                <Text style={[styles.paramText, { flex: 1.2 }]}>
+                                  {p.ref_text ? String(p.ref_text).split('\n')[0] : `${p.ref_min ?? '—'}–${p.ref_max ?? '—'}`}
+                                </Text>
+                                <Text style={[styles.paramText, { flex: 0.6, textAlign: 'right', color: FLAG_COLOR[p.flag ?? ''] ?? '#94A3B8', fontWeight: '700' }]}>{p.flag ?? '—'}</Text>
+                              </View>
                             </View>
                           ))}
-                          {(!r.parsed_data?.parameters || r.parsed_data.parameters.length === 0) && (
+                          {(pn.parameters ?? []).length === 0 && (
                             <Text style={{ color: '#475569', fontSize: 12, marginTop: 6 }}>No parsed parameters</Text>
                           )}
                         </>
                       ) : (
                         <View style={{ marginTop: 4 }}>
-                          <View style={styles.calcRow}>
-                    {calcDirty && <Text style={styles.calcHint}>Values changed — tap Calculate to refresh VLDL / ratios</Text>}
-                    <TouchableOpacity style={[styles.calcBtn, calcDirty && styles.calcBtnOn]} onPress={() => calculate(r.id)} disabled={calcBusy}>
-                      {calcBusy ? <ActivityIndicator size="small" color={calcDirty ? '#fff' : '#C2410C'} />
-                        : <Text style={[styles.calcBtnText, calcDirty && { color: '#fff' }]}>🧮 Calculate</Text>}
-                    </TouchableOpacity>
-                  </View>
-                          {editParams.map((p, i) => (
-                            <View key={i} style={styles.editParamRow}>
-                              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                                <Text style={[styles.editParamName, { flex: 1 }]}>{p.name}{p.calculated ? <Text style={styles.calcTag}>  · calculated</Text> : null}{p.added ? <Text style={styles.calcTag}>  · enter manually</Text> : null}</Text>
-                                <TouchableOpacity onPress={() => removeEditParam(i)} hitSlop={8}><Text style={{ color: '#DC2626', fontSize: 16, fontWeight: '700' }}>✕</Text></TouchableOpacity>
-                              </View>
-                              <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-                                <TextInput style={[styles.editParamInput, { flex: 1 }]} value={String(p.value)}
-                                  onChangeText={v => setEditParamValue(i, v)} keyboardType="numeric" />
-                                <View style={styles.flagPicker}>
-                                  {FLAG_OPTIONS.map(opt => (
-                                    <TouchableOpacity key={opt.value} style={[styles.flagOpt, p.flag === opt.value && styles.flagOptSel]}
-                                      onPress={() => setEditParamFlag(i, opt.value)}>
-                                      <Text style={[styles.flagOptText, p.flag === opt.value && styles.flagOptTextSel]}>{opt.label}</Text>
-                                    </TouchableOpacity>
-                                  ))}
-                                </View>
-                              </View>
-                              <Text style={styles.editParamRef}>{p.unit ?? ''} · {p.ref_min}–{p.ref_max}</Text>
-                            </View>
-                          ))}
-                          <View style={{ marginTop: 8 }}>
-                            <TouchableOpacity style={styles.addParamBtn} onPress={() => openAddParam(r.id)}>
-                              <Text style={styles.addParamBtnText}>+ Add parameter</Text>
-                            </TouchableOpacity>
-                            {addList && (addList.length === 0
-                              ? <Text style={styles.calcHint}>Every parameter of this test is already listed.</Text>
-                              : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                                  {addList.map((row, k) => (
-                                    <TouchableOpacity key={k} style={styles.addParamChip} onPress={() => addEditParam(row)}>
-                                      <Text style={styles.addParamChipText}>{row.name}</Text>
-                                    </TouchableOpacity>
-                                  ))}
-                                </View>)}
+                          {/* Which test is being edited, and which Save covers it —
+                              on a phone the editor fills the screen, so without
+                              this the doctor cannot tell what the Save applies to. */}
+                          <View style={styles.editingBar}>
+                            <View style={styles.editingTag}><Text style={styles.editingTagText}>✎ EDITING</Text></View>
+                            <Text style={styles.editingWhat} numberOfLines={1}>{pn.title}</Text>
                           </View>
-                          <Text style={styles.noteLabel}>NOTE (shown at the end of the report if filled in)</Text>
-                          <TextInput style={styles.noteInputSmall} value={editNote} onChangeText={setEditNote}
-                            placeholder="e.g. Confirm fasting status before repeat" placeholderTextColor="#94A3B8"
-                            multiline numberOfLines={2} />
-                          <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
-                            <TouchableOpacity style={[styles.saveEditBtn, { flex: 1 }]} onPress={() => saveEditResult(r.id)} disabled={savingEdit}>
-                              {savingEdit ? <ActivityIndicator color="#fff" /> : <Text style={styles.saveEditBtnText}>✓ Save</Text>}
-                            </TouchableOpacity>
-                            <TouchableOpacity style={styles.cancelEditBtn} onPress={cancelEditResult} disabled={savingEdit}>
-                              <Text style={styles.cancelEditBtnText}>Cancel</Text>
-                            </TouchableOpacity>
-                          </View>
+                          <Text style={styles.editingHint}>Save below applies to this test only</Text>
+                          <MergedEditor ids={pn.result_ids} results={sel.results ?? []}
+                            noteResultId={pn.result_ids[0]} onlyTestId={pn.test_id ?? null}
+                            maxHeight={340}
+                            onSaved={() => { setEditKey(null); reloadDetail(); }}
+                            onCancel={() => setEditKey(null)} />
                         </View>
                       )}
                     </View>
                   );
                 })}
-                {(sel.results ?? []).length === 0 && (
-                  <Text style={{ color: '#475569', fontSize: 13, marginTop: 8 }}>No results yet</Text>
-                )}
 
                 <View style={{ height: 12 }} />
               </ScrollView>
             ) : (
               <ScrollView style={{ maxHeight: 520 }} showsVerticalScrollIndicator={false}>
-                <Text style={styles.modalTitle}>Request more history</Text>
+                <Text style={styles.modalTitle}>
+                  Request more history{mhTest ? ` — ${mhTest.name}` : ' — whole report'}
+                </Text>
+                <Text style={styles.mhScope}>
+                  {mhTest ? 'Only this test is held. The rest can still be validated and sent.'
+                          : 'Every test on this report is held until the history comes back.'}
+                </Text>
                 <View style={styles.checklistGrid}>
                   {Object.entries(CHECKLIST_LABELS).map(([key, label]) => (
                     <TouchableOpacity key={key} style={styles.checkRow} onPress={() => toggleCheck(key)} activeOpacity={0.7}>
@@ -456,16 +419,19 @@ export default function ReportValidate() {
               <View style={styles.btnRow}>
                 {panel === 'review' ? (
                   <>
-                    <TouchableOpacity style={[styles.validateBtn, validating && { opacity: 0.7 }]} onPress={validateReport} disabled={validating}>
-                      {validating ? <ActivityIndicator color="#fff" /> : <Text style={styles.validateBtnText}>✓ Validate Report</Text>}
-                    </TouchableOpacity>
-                    <TouchableOpacity style={styles.historyBtn} onPress={() => setPanel('history')} disabled={validating}>
-                      <Text style={styles.historyBtnText}>Need More History</Text>
+                    {!isAdminUser && (
+                      <TouchableOpacity style={[styles.validateBtn, validating && { opacity: 0.7 }]} onPress={() => validateReport(null)} disabled={validating}>
+                        {validating ? <ActivityIndicator color="#fff" /> : <Text style={styles.validateBtnText}>✓ Validate Everything Left</Text>}
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity style={styles.historyBtn} disabled={validating}
+                      onPress={() => { setMhTest(null); setChecklist({}); setNote(''); setPanel('history'); }}>
+                      <Text style={styles.historyBtnText}>Need History (whole report)</Text>
                     </TouchableOpacity>
                   </>
                 ) : (
                   <>
-                    <TouchableOpacity style={styles.backBtn} onPress={() => setPanel('review')} disabled={sendingHistory}>
+                    <TouchableOpacity style={styles.backBtn} onPress={() => { setMhTest(null); setPanel('review'); }} disabled={sendingHistory}>
                       <Text style={styles.backBtnText}>Back</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={[styles.sendBtn, sendingHistory && { opacity: 0.7 }]} onPress={sendHistoryRequest} disabled={sendingHistory}>
@@ -524,8 +490,21 @@ const styles = StyleSheet.create({
   accessionTag:    { color: '#F97316', fontSize: 12, fontWeight: '600' },
   editResultBtn:   { backgroundColor: '#17B9A115', borderWidth: 1, borderColor: '#17B9A1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, justifyContent: 'center' },
   editResultBtnText: { color: '#17B9A1', fontSize: 12, fontWeight: '700' },
-  pdfBtn:          { backgroundColor: '#1E40AF', borderRadius: 8, paddingVertical: 8, alignItems: 'center' },
-  pdfBtnText:      { color: '#fff', fontSize: 11, fontWeight: '700' },
+  pdfBtn:          { backgroundColor: '#1E40AF', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' },
+  pdfBtnText:      { color: '#fff', fontSize: 12, fontWeight: '700' },
+  doneBadge:       { alignSelf: 'flex-start', backgroundColor: 'rgba(22,163,74,0.1)', borderWidth: 1, borderColor: 'rgba(22,163,74,0.3)', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 2, marginBottom: 8 },
+  doneBadgeText:   { color: '#16A34A', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.3 },
+  testValidateBtn:     { backgroundColor: '#16A34A', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, justifyContent: 'center' },
+  testValidateBtnText: { color: '#fff', fontSize: 12, fontWeight: '800' },
+  testHistoryBtn:      { backgroundColor: '#FFFFFF', borderWidth: 1.5, borderColor: '#F59E0B', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, justifyContent: 'center' },
+  testHistoryBtnText:  { color: '#B45309', fontSize: 12, fontWeight: '800' },
+  editingBar:      { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 3 },
+  editingTag:      { backgroundColor: 'rgba(249,115,22,0.12)', borderWidth: 1, borderColor: 'rgba(249,115,22,0.3)', borderRadius: 20, paddingHorizontal: 9, paddingVertical: 2 },
+  editingTagText:  { color: '#C2410C', fontSize: 9.5, fontWeight: '800', letterSpacing: 0.4 },
+  editingWhat:     { color: '#0F172A', fontSize: 13, fontWeight: '800', flexShrink: 1 },
+  editingHint:     { color: '#8892A4', fontSize: 11, marginBottom: 8 },
+  mhScope:         { color: '#92400E', fontSize: 12, marginTop: 6 },
+  paramHeading:    { color: '#475569', fontSize: 10.5, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.3, marginTop: 8, marginBottom: 2 },
   paramHeaderRow:  { flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#E2E8F0', paddingBottom: 6, marginTop: 4 },
   paramHeaderText: { color: '#475569', fontSize: 9, fontWeight: '700' },
   paramRow:        { flexDirection: 'row', paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
@@ -534,32 +513,8 @@ const styles = StyleSheet.create({
   checkRow:        { flexDirection: 'row', alignItems: 'center', width: '50%', marginBottom: 12, paddingRight: 8 },
   checkLabel:      { color: '#0F172A', fontSize: 13, marginLeft: 8, flexShrink: 1 },
 
-  // ── Edit-a-result mode (Report Validate) ──
-  addParamBtn:    { alignSelf: 'flex-start', borderWidth: 1, borderStyle: 'dashed', borderColor: '#3B82F680', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, backgroundColor: '#FFFFFF' },
-  addParamBtnText:{ color: '#1D4ED8', fontSize: 12, fontWeight: '700' },
-  addParamChip:   { borderWidth: 1, borderColor: '#BFDBFE', backgroundColor: '#EFF6FF', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
-  addParamChipText:{ color: '#1D4ED8', fontSize: 12, fontWeight: '600' },
-  calcRow:        { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginBottom: 8, flexWrap: 'wrap' },
-  calcHint:       { color: '#C2410C', fontSize: 11, fontWeight: '700', flexShrink: 1 },
-  calcBtn:        { borderWidth: 1, borderColor: '#F9731666', backgroundColor: '#FFFFFF', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
-  calcBtnOn:      { backgroundColor: '#F97316', borderColor: '#F97316' },
-  calcBtnText:    { color: '#C2410C', fontWeight: '700', fontSize: 12.5 },
-  calcTag:        { color: '#C2410C', fontSize: 10, fontWeight: '700' },
-  editParamRow:      { backgroundColor: '#FFFFFF', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', padding: 10, marginBottom: 10 },
-  editParamName:     { color: '#0F172A', fontSize: 13, fontWeight: '700', marginBottom: 8 },
-  editParamInput:    { backgroundColor: '#F8FAFC', color: '#0F172A', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8, fontSize: 14, fontWeight: '700', borderWidth: 1.5, borderColor: '#17B9A1' },
-  flagPicker:        { flexDirection: 'row', backgroundColor: '#F8FAFC', borderRadius: 8, padding: 3, borderWidth: 1, borderColor: '#E2E8F0' },
-  flagOpt:           { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6 },
-  flagOptSel:        { backgroundColor: '#EF4444' },
-  flagOptText:       { color: '#64748B', fontSize: 11, fontWeight: '600' },
-  flagOptTextSel:    { color: '#fff' },
-  editParamRef:      { color: '#94A3B8', fontSize: 11, marginTop: 8 },
-  noteLabel:         { color: '#475569', fontSize: 11, fontWeight: '700', letterSpacing: 0.3, marginTop: 4, marginBottom: 8, textTransform: 'uppercase' },
-  noteInputSmall:    { backgroundColor: '#FFFFFF', color: '#0F172A', padding: 12, borderRadius: 10, fontSize: 13, borderWidth: 1, borderColor: '#E2E8F0', minHeight: 64, textAlignVertical: 'top' },
-  saveEditBtn:       { backgroundColor: '#10B981', paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
-  saveEditBtnText:   { color: '#fff', fontSize: 13, fontWeight: '700' },
-  cancelEditBtn:     { paddingHorizontal: 20, justifyContent: 'center', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  cancelEditBtnText: { color: '#64748B', fontSize: 13, fontWeight: '600' },
+  // Parameter editing now lives in MergedEditor, which carries its own styles —
+  // the same component the lab's Results screen uses, so both look alike.
   fieldLabel:      { color: '#94A3B8', fontSize: 12, fontWeight: '600', marginBottom: 6, marginTop: 6 },
   noteInput:       { backgroundColor: '#F8FAFC', color: '#0F172A', padding: 12, borderRadius: 10, fontSize: 13, borderWidth: 1, borderColor: '#E2E8F0', minHeight: 70 },
   btnRow:          { flexDirection: 'row', gap: 10, marginTop: 18 },

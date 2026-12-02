@@ -795,7 +795,7 @@ export default function Bills() {
                 )}
 
                 {/* Edit — admin only, opens New Bill on this bill */}
-                {isAdmin && !isCancelled && (
+                {!isCancelled && (
                   <TouchableOpacity style={styles.editBillBtn}
                     onPress={() => { const id = sel!.id; closeDetail(); router.push(`/(lab)/new-bill?edit_bill_id=${id}` as any); }}>
                     <Text style={styles.editBillText}>✎ Edit Bill — add or remove tests</Text>

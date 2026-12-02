@@ -30,9 +30,12 @@ interface Props {
   onSaved: (list: { id: number; updated: any }[]) => void;
   onCancel?: () => void;
   maxHeight?: number;
+  /** Show only this billed test's block — the doctor signs test by test, so the
+   *  editor and its Save must cover exactly the test being signed and no other. */
+  onlyTestId?: number | null;
 }
 
-export default function MergedEditor({ ids, results, noteResultId, onSaved, onCancel, maxHeight = 430 }: Props) {
+export default function MergedEditor({ ids, results, noteResultId, onSaved, onCancel, maxHeight = 430, onlyTestId = null }: Props) {
   const [panels, setPanels] = useState<any[] | null>(null);   // null = loading
   const [note, setNote]     = useState('');
   const [saving, setSaving] = useState(false);
@@ -67,7 +70,7 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
         const ps = ((d && d.panels) || []).map((pn: any) => ({
           title: pn.title, accession: pn.accession, testId: pn.test_id ?? null, primaryId: pn.result_ids[0],
           rows: pn.parameters.map((p: any) => ({ ...p, _k: `k${n++}` })),
-        }));
+        })).filter((pn: any) => onlyTestId == null || pn.testId === onlyTestId);
         origRef.current = Object.fromEntries(ps.flatMap((pn: any) => pn.rows.map((r: any) => [r._k, { ...r }])));
         setPanels(ps);
         ps.forEach((pn: any, pi: number) => missingFor(pn.primaryId, pn.rows.map(cleanRow), pn.testId).then(extra => {
@@ -78,7 +81,7 @@ export default function MergedEditor({ ids, results, noteResultId, onSaved, onCa
         }));
       }).catch(() => { if (live) setPanels([]); });
     return () => { live = false; };
-  }, [idsKey, noteResultId]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [idsKey, noteResultId, onlyTestId]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const setField = (pi: number, ri: number, field: string, val: any) => {
     if (field === 'value') setCalcDirty(true);

@@ -237,14 +237,13 @@ export default function NewBill() {
   };
   const accForTest = (id: number) => accessions[tubeKeyForTest(id)] ?? '';
 
-  // Tubes already drawn for the bill being edited, keyed the same way the picks
-  // are: a new test on one of these joins it instead of starting another tube.
-  const joinedAcc: Record<string, string> = (() => {
-    const m: Record<string, string> = {};
+  // Which tests each accession number on the bill already covers — so typing one
+  // of those numbers against a new test can say, in plain words, what tube it joins.
+  const billAccNames: Record<string, string[]> = (() => {
+    const m: Record<string, string[]> = {};
     ((editBill?.items ?? []) as any[]).forEach(it => {
-      if (!it.test_id || !it.accession_number) return;
-      const k = tubeKeyForTest(it.test_id);
-      if (!(k in m)) m[k] = it.accession_number;
+      if (!it.accession_number) return;
+      (m[it.accession_number] = m[it.accession_number] ?? []).push(it.test_name);
     });
     return m;
   })();
@@ -417,23 +416,15 @@ export default function NewBill() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [patient?.barcode, sampleKeysKey]);
 
-  // Edit mode: show the number each tube will actually get — the bill's own number
-  // where the tube already exists, the next free one where it does not.
-  const joinedKey = Object.keys(joinedAcc).sort().join(',');
+  // Edit mode: every tube being added gets its own new number. To draw a test into
+  // a tube already on the bill, type that tube's number over it — allowed on purpose.
   useEffect(() => {
     if (!editBill || !patient?.barcode || sampleKeys.length === 0) return;
-    setAccessions(prev => {
-      const next = { ...prev };
-      sampleKeys.forEach(k => { if (joinedAcc[k]) next[k] = joinedAcc[k]; });
-      return next;
-    });
-    const fresh = sampleKeys.filter(k => !joinedAcc[k]);
-    if (fresh.length === 0) return;
     let cancelled = false;
     (async () => {
       try {
         const res = await fetch(
-          `${API_BASE}/api/billing/next-accessions?barcode=${encodeURIComponent(patient.barcode)}&count=${fresh.length}`,
+          `${API_BASE}/api/billing/next-accessions?barcode=${encodeURIComponent(patient.barcode)}&count=${sampleKeys.length}`,
           { headers: authHeader() });
         if (!res.ok) return;
         const data = await res.json();
@@ -441,7 +432,7 @@ export default function NewBill() {
         if (cancelled) return;
         setAccessions(prev => {
           const next = { ...prev }; let i = 0;
-          fresh.forEach(k => {
+          sampleKeys.forEach(k => {
             if (touchedAccessionIds.has(k) && prev[k]) return;   // keep a manual edit
             if (codes[i]) { next[k] = codes[i]; i += 1; }
           });
@@ -451,7 +442,7 @@ export default function NewBill() {
     })();
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editBill?.id, patient?.barcode, sampleKeysKey, joinedKey]);
+  }, [editBill?.id, patient?.barcode, sampleKeysKey]);
 
   // Refresh bill from API
   const refreshBill = useCallback(async (id: number) => {
@@ -611,10 +602,8 @@ export default function NewBill() {
     const body = JSON.stringify({
       test_ids:  Object.keys(pickedTests).map(Number),
       group_ids: Object.keys(pickedGroups).map(Number),
-      // a tube that joins one already on the bill is left to the server — its number
-      // is taken by definition, so sending it back would read as a clash
       accessions: Object.fromEntries(sampleGroups.flatMap(g =>
-        (!joinedAcc[g.key] && (accessions[g.key] ?? '').trim())
+        (accessions[g.key] ?? '').trim()
           ? g.testIds.map(id => [String(id), (accessions[g.key] ?? '').trim()])
           : [])),
     });
@@ -625,9 +614,11 @@ export default function NewBill() {
       if (!pre.ok) throw new Error(sum.detail ?? 'Could not price these tests');
       const lines = (sum.added ?? []).map((a: any) => `• ${a.test_name}${a.price ? '  ' + inr(a.price) : ''}`).join('\n');
       const ledger = sum.ledger_change > 0 ? `\n\n${editBill.organization_name ?? orgName}'s ledger: + ${inr(sum.ledger_change)}` : '';
+      const shares = (sum.shares_tubes ?? []).length
+        ? `\n\nGoing into tubes already on this bill: ${(sum.shares_tubes ?? []).join(', ')}` : '';
       Alert.alert(
         `Add to ${editBill.bill_no}?`,
-        `${lines}\n\nTotal ${inr(sum.old_total)} → ${inr(sum.new_total)}\nPaid ${inr(sum.paid)} · Due ${inr(sum.new_due)}${ledger}`,
+        `${lines}${shares}\n\nTotal ${inr(sum.old_total)} → ${inr(sum.new_total)}\nPaid ${inr(sum.paid)} · Due ${inr(sum.new_due)}${ledger}`,
         [
           { text: 'Cancel', style: 'cancel', onPress: () => setEditBusy(false) },
           { text: 'Add', onPress: async () => {
@@ -1097,37 +1088,33 @@ export default function NewBill() {
                           <Text style={styles.sampleNames} numberOfLines={1}>{g.names.join(', ')}</Text>
                         </View>
                         <View style={styles.accRow}>
-                          {editBill && joinedAcc[g.key] ? (
-                            <View style={styles.joinedAccBox}>
-                              <Text style={styles.joinedAccCode}>{joinedAcc[g.key]}</Text>
-                              <Text style={styles.joinedAccTag}>same tube</Text>
-                            </View>
-                          ) : (
-                            <>
-                              <TextInput
-                                style={styles.accInputCompact}
-                                value={accessions[g.key] ?? ''}
-                                onChangeText={v => { setAccessions(prev => ({ ...prev, [g.key]: v.toUpperCase() })); setTouchedAccessionIds(prev => new Set(prev).add(g.key)); }}
-                                placeholder="Accession no." placeholderTextColor="#94A3B8"
-                                autoCapitalize="characters"
-                              />
-                              <TouchableOpacity style={[styles.printOneBtn, scanningFor === g.key && styles.scanOneBtnOn]}
-                                onPress={() => scanIntoSample(g.key)}>
-                                <Text style={styles.printOneBtnIcon}>📷</Text>
-                              </TouchableOpacity>
-                              <TouchableOpacity style={styles.printOneBtn} onPress={() => printOneSample(g)} disabled={printing}>
-                                <Text style={styles.printOneBtnIcon}>🖨</Text>
-                              </TouchableOpacity>
-                            </>
-                          )}
+                          <TextInput
+                            style={styles.accInputCompact}
+                            value={accessions[g.key] ?? ''}
+                            onChangeText={v => { setAccessions(prev => ({ ...prev, [g.key]: v.toUpperCase() })); setTouchedAccessionIds(prev => new Set(prev).add(g.key)); }}
+                            placeholder="Accession no." placeholderTextColor="#94A3B8"
+                            autoCapitalize="characters"
+                          />
+                          <TouchableOpacity style={[styles.printOneBtn, scanningFor === g.key && styles.scanOneBtnOn]}
+                            onPress={() => scanIntoSample(g.key)}>
+                            <Text style={styles.printOneBtnIcon}>📷</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity style={styles.printOneBtn} onPress={() => printOneSample(g)} disabled={printing}>
+                            <Text style={styles.printOneBtnIcon}>🖨</Text>
+                          </TouchableOpacity>
                         </View>
+                        {editBill && billAccNames[accessions[g.key] ?? ''] ? (
+                          <Text style={styles.shareNote}>
+                            {accessions[g.key]} is already on this bill — {g.names.join(', ')} will go into the same tube as {billAccNames[accessions[g.key]].join(', ')}.
+                          </Text>
+                        ) : null}
                       </View>
                     ))}
                   </View>
                 )}
                 {editBill && (
                   <Text style={styles.editHint}>
-                    A test that shares a tube with one already on this bill takes that tube's number — shown as “same tube”. A new tube gets the next free number.
+                    Each new sample gets its own number. To draw it into a tube already on this bill, type that tube's number instead — it will say which tests it joins.
                   </Text>
                 )}
                 <View style={styles.divider} />
@@ -1467,9 +1454,7 @@ const styles = StyleSheet.create({
   editDoneBtn:    { marginTop: 10, alignSelf: 'flex-start', paddingVertical: 7, paddingHorizontal: 12, borderRadius: 9, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#fff' },
   editDoneText:   { color: '#475569', fontSize: 12, fontWeight: '700' },
   editHint:       { color: '#94A3B8', fontSize: 11, marginTop: 8, lineHeight: 15 },
-  joinedAccBox:   { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, paddingHorizontal: 10, borderRadius: 9, borderWidth: 1, borderColor: '#2563EB45', backgroundColor: '#2563EB0D' },
-  joinedAccCode:  { color: '#2563EB', fontSize: 13, fontWeight: 'bold' },
-  joinedAccTag:   { color: '#2563EB', fontSize: 10, fontWeight: '700' },
+  shareNote:      { color: '#2563EB', fontSize: 11, lineHeight: 15, marginTop: 6, padding: 7, borderRadius: 7, borderWidth: 1, borderColor: '#2563EB33', backgroundColor: '#2563EB0D' },
   onBillRow:      { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   onBillRemove:   { width: 26, height: 26, borderRadius: 7, backgroundColor: '#EF444418', alignItems: 'center', justifyContent: 'center' },
   onBillRemoveText:{ color: '#EF4444', fontSize: 16, fontWeight: 'bold' },
