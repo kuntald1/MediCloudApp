@@ -9,6 +9,7 @@ import {
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { todayStr } from '../../components/DepartmentFilter';
+import { TestStage, TestSummary } from '../../components/TestStage';
 
 const inr = (n: number) => '₹' + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const when = (d?: string) => d ? new Date(d).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '—';
@@ -27,11 +28,8 @@ const deletedEntries = (list: any[] = []) => {
   return out;
 };
 
-const STATUS_COLOR: Record<string, string> = {
-  collected: '#3B82F6', received: '#06B6D4', tested: '#F97316',
-  validated: '#A855F7', reported: '#10B981', dispatched: '#8B5CF6',
-  sample_rejected: '#EF4444',
-};
+// Stage colours now live in components/TestStage, so the web and the app
+// cannot drift apart on what "Received" looks like.
 
 const STATUS_OPTIONS = ['', 'dispatched', 'received', 'tested', 'validated', 'reported'];
 
@@ -115,17 +113,22 @@ export default function SampleReport() {
     } finally { setPdfLoading(null); }
   };
 
-  // Download every reported test for this patient as one combined PDF
-  const downloadAllReports = async () => {
+  // Download every reported test for this patient as one combined PDF.
+  // `withHeader` maps to the backend's ?with_header=true|false — false is for
+  // printing on pre-printed letterhead. `perTest` gives each test its own page
+  // with its own sign-off and end of report, all bound into the one file. The
+  // same four choices the web Download Report offers.
+  const downloadAllReports = async (withHeader = true, perTest = false) => {
     if (sel?.locked) { showLockedAlert(); return; }
     const ids = (sel?.tests ?? []).filter((t: any) => t.result_id).map((t: any) => t.result_id);
     if (ids.length === 0) { Alert.alert('No reports yet', 'None of these tests have a report to download.'); return; }
     setPdfLoading('all');
     try {
       const tok = getToken();
-      const fileUri = FileSystem.cacheDirectory + `Reports_${sel?.barcode}.pdf`;
+      const suffix = `${perTest ? '_PerTest' : ''}${withHeader ? '' : '_noheader'}`;
+      const fileUri = FileSystem.cacheDirectory + `Reports_${sel?.barcode}${suffix}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}`, fileUri,
+        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}${perTest ? '&per_test=true' : ''}`, fileUri,
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Could not download combined report'); return; }
@@ -135,6 +138,25 @@ export default function SampleReport() {
     } catch (e: any) {
       Alert.alert('Error', e.message);
     } finally { setPdfLoading(null); }
+  };
+
+  // Mobile's equivalent of the web split-button: an action sheet offering the
+  // same layouts. Tapping always asks — more discoverable on touch than a
+  // hidden caret. "Page per Test" is only worth offering for more than one.
+  const chooseLayoutThenDownloadAll = () => {
+    if (sel?.locked) { showLockedAlert(); return; }
+    const n = (sel?.tests ?? []).filter((t: any) => t.result_id).length;
+    if (n === 0) { Alert.alert('No reports yet', 'None of these tests have a report to download.'); return; }
+    const opts: any[] = [
+      { text: 'With Header', onPress: () => downloadAllReports(true, false) },
+      { text: 'Without Header (for letterhead paper)', onPress: () => downloadAllReports(false, false) },
+    ];
+    if (n > 1) {
+      opts.push({ text: 'Page per Test — With Header', onPress: () => downloadAllReports(true, true) });
+      opts.push({ text: 'Page per Test — Without Header', onPress: () => downloadAllReports(false, true) });
+    }
+    opts.push({ text: 'Cancel', style: 'cancel' });
+    Alert.alert('Download Reports', 'Choose a layout for the report.', opts);
   };
 
   const fetchData = useCallback(async () => {
@@ -176,14 +198,13 @@ export default function SampleReport() {
   const openDetail = (row: any) => { setSel(row); setTab('tests'); };
 
   const renderRow = ({ item: r }: { item: any }) => {
-    const color = STATUS_COLOR[r.status] ?? '#64748B';
     return (
       <TouchableOpacity style={styles.card} onPress={() => openDetail(r)}>
         <View style={styles.cardRow}>
           <Text style={styles.barcode}>📋 {r.barcode}{r.locked ? '  🔒' : ''}</Text>
-          <View style={[styles.badge, { borderColor: color }]}>
-            <Text style={[styles.badgeText, { color }]}>● {r.status}</Text>
-          </View>
+          {/* the barcode's tests counted by stage, in place of the patient's
+              own status — which named none of them on a part-finished sample */}
+          <TestSummary tests={r.tests} fallback={r.status} />
         </View>
         <Text style={styles.name}>{r.patient_name}</Text>
         <Text style={styles.meta}>👤 {r.age}y / {r.gender}  ·  🩺 {r.referring_doctor ?? '—'}</Text>
@@ -315,7 +336,7 @@ export default function SampleReport() {
                     <Text style={styles.lockedBtnText}>🔒 Locked</Text>
                   </TouchableOpacity>
                 ) : (
-                  <TouchableOpacity style={styles.downloadAllBtn} onPress={downloadAllReports} disabled={pdfLoading === 'all'}>
+                  <TouchableOpacity style={styles.downloadAllBtn} onPress={chooseLayoutThenDownloadAll} disabled={pdfLoading === 'all'}>
                     {pdfLoading === 'all'
                       ? <ActivityIndicator color="#17B9A1" size="small" />
                       : <Text style={styles.downloadAllBtnText}>⬇ Download ({(sel?.tests ?? []).filter((t: any) => t.result_id).length})</Text>}
@@ -378,6 +399,7 @@ export default function SampleReport() {
                               <View style={{ flex: 1 }}>
                                 <Text style={styles.itemMain}>• {t.test_name}</Text>
                                 <Text style={styles.itemSub}>{t.doctor ?? 'No doctor'}{t.department ? ` · ${t.department}` : ''} · {t.bill_no ?? '—'}</Text>
+                                <View style={{ marginTop: 3 }}><TestStage status={t.test_status} /></View>
                               </View>
                               {sel?.locked ? <LockedPdfBtn /> : t.result_id ? (
                                 <TouchableOpacity style={styles.reportPdfBtn} onPress={() => downloadReport(t.result_id, t.test_name)} disabled={pdfLoading === t.result_id}>
@@ -398,6 +420,7 @@ export default function SampleReport() {
                         <View style={{ flex: 1 }}>
                           <Text style={styles.itemMain}>{t.test_name}</Text>
                           <Text style={styles.itemSub}>{t.doctor ?? 'No doctor'}{t.department ? ` · ${t.department}` : ''} · {t.bill_no ?? '—'}</Text>
+                          <View style={{ marginTop: 3 }}><TestStage status={t.test_status} /></View>
                         </View>
                         <View style={{ alignItems: 'flex-end' }}>
                           <Text style={styles.itemPrice}>{inr(t.price)}</Text>

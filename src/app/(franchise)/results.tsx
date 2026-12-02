@@ -105,8 +105,25 @@ export default function FranchiseResults() {
     );
   };
 
+  // A test that is not reported yet. The franchise now sees every one of its
+  // tests and where each stands, but the values wait for the report: a figure
+  // sitting on a tube no pathologist has validated is not a result yet. The
+  // server withholds them too, so this only explains what is already true.
+  const showHeldAlert = (name?: string, status?: string) => {
+    Alert.alert(
+      '🕓 Still on its way',
+      `${name || 'This test'} is ${status || 'in progress'}. Values are shown once the test has been `
+      + 'validated and reported. The report will appear here on its own — no need to ask the lab.',
+      [{ text: 'OK' }]
+    );
+  };
+
   const openDetail = async (r: Result) => {
     if (r.locked) { showLockedAlert(); return; }
+    if (testStatusOf(r) !== 'reported') {
+      showHeldAlert(r.billed_test_name || r.test_name, TEST_STATUS_LABEL[testStatusOf(r)] || testStatusOf(r));
+      return;
+    }
     setSel(r); setSelLoading(true);
     setAttachmentsForDl([]);
     if (isOutsourced(r)) fetchAttachmentsForDl(r.id);
@@ -318,7 +335,11 @@ export default function FranchiseResults() {
   }, [sel?.id, siblingKey]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const renderGroup = ({ item: g }: { item: any }) => {
-    const first = g.rows.find((r: Result) => !r.locked) || g.rows[0];
+    // Tapping the patient header opens whichever of their tests can actually be
+    // read, so a barcode with one report out and two still coming opens on the
+    // one that is ready rather than on an explanation.
+    const first = g.rows.find((r: Result) => !r.locked && testStatusOf(r) === 'reported')
+               || g.rows.find((r: Result) => !r.locked) || g.rows[0];
     return (
       <View style={styles.card}>
         <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={styles.gHead}>
@@ -336,11 +357,15 @@ export default function FranchiseResults() {
           const c = TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
           const tf = t.results.find((r: Result) => !r.locked) || t.results[0];
           const locked = t.results.some((r: Result) => r.locked);
+          // on its way, not out yet — the row shows the stage, the values wait
+          const held = !locked && t.status !== 'reported';
           return (
-            <TouchableOpacity key={t.key} activeOpacity={0.7} onPress={() => openDetail(tf)}
+            <TouchableOpacity key={t.key} activeOpacity={0.7}
+              onPress={() => { if (held) { showHeldAlert(t.name, TEST_STATUS_LABEL[t.status] ?? t.status); return; }
+                               openDetail(tf); }}
               style={[styles.tRow, ti > 0 && { borderTopWidth: 1, borderTopColor: '#F1F5F9' }]}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.tName}>{t.name || 'Test'}{locked ? '  🔒' : ''}</Text>
+                <Text style={styles.tName}>{t.name || 'Test'}{locked ? '  🔒' : held ? '  🕓' : ''}</Text>
                 {t.accession ? <Text style={styles.tAcc}>{t.accession}</Text> : null}
                 {t.department ? <Text style={styles.tDept}>{t.department}</Text> : null}
               </View>
