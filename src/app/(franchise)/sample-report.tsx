@@ -1,4 +1,5 @@
 import { authHeader, API_BASE, getToken } from '../../../src/utils/auth';
+import { router } from 'expo-router';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
@@ -54,8 +55,10 @@ export default function SampleReport() {
 
   // Filters — no franchise picker here, this portal is already scoped to
   // the logged-in franchise on the backend.
-  // Resolve the logged-in user's own franchise once — /api/reports2/* needs
-  // an explicit franchise_id param, it does not auto-scope by auth token.
+  // The franchise id is still resolved and sent as a filter, but it is no
+  // longer what keeps this portal to its own patients: /api/reports2/
+  // sample-details now pins a franchise login to its own rows in the query,
+  // so the param only narrows what is already scoped.
   const [franchiseId, setFranchiseId] = useState<number | null>(null);
   const [barcode, setBarcode]   = useState('');
   const [patientName, setPatientName] = useState('');
@@ -71,8 +74,30 @@ export default function SampleReport() {
   const [tab, setTab]           = useState<'tests' | 'payments' | 'history'>('tests');
   const [pdfLoading, setPdfLoading] = useState<number | 'all' | null>(null);
 
+  // Credit gate. The server marks a row locked when this franchise is over its
+  // credit limit; the row still opens and the tests, payments and history can
+  // all be read, but no report leaves until the outstanding is settled — the
+  // same rule the web Download Report page applies.
+  const showLockedAlert = () => {
+    Alert.alert(
+      '🔒 Report Locked',
+      'This report is locked because your outstanding balance has crossed the credit limit. Clear the due amount to download the PDF.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Manage Credit →', onPress: () => router.push('/(franchise)/manage-credit' as any) },
+      ]
+    );
+  };
+
+  const LockedPdfBtn = () => (
+    <TouchableOpacity style={styles.lockedBtn} onPress={showLockedAlert}>
+      <Text style={styles.lockedBtnText}>🔒 Locked</Text>
+    </TouchableOpacity>
+  );
+
   // Download a single test's report PDF
   const downloadReport = async (resultId: number, testName: string) => {
+    if (sel?.locked) { showLockedAlert(); return; }
     setPdfLoading(resultId);
     try {
       const tok = getToken();
@@ -92,6 +117,7 @@ export default function SampleReport() {
 
   // Download every reported test for this patient as one combined PDF
   const downloadAllReports = async () => {
+    if (sel?.locked) { showLockedAlert(); return; }
     const ids = (sel?.tests ?? []).filter((t: any) => t.result_id).map((t: any) => t.result_id);
     if (ids.length === 0) { Alert.alert('No reports yet', 'None of these tests have a report to download.'); return; }
     setPdfLoading('all');
@@ -154,7 +180,7 @@ export default function SampleReport() {
     return (
       <TouchableOpacity style={styles.card} onPress={() => openDetail(r)}>
         <View style={styles.cardRow}>
-          <Text style={styles.barcode}>📋 {r.barcode}</Text>
+          <Text style={styles.barcode}>📋 {r.barcode}{r.locked ? '  🔒' : ''}</Text>
           <View style={[styles.badge, { borderColor: color }]}>
             <Text style={[styles.badgeText, { color }]}>● {r.status}</Text>
           </View>
@@ -169,7 +195,9 @@ export default function SampleReport() {
           <Text style={styles.amtItem}>Collected <Text style={[styles.amtVal, { color: '#10B981' }]}>{inr(r.collected)}</Text></Text>
           <Text style={styles.amtItem}>Bal <Text style={[styles.amtVal, { color: r.balance > 0 ? '#EF4444' : '#10B981' }]}>{inr(r.balance)}</Text></Text>
         </View>
-        <Text style={styles.tapHint}>{r.tests?.length ?? 0} test(s) · Tap for details ›</Text>
+        <Text style={[styles.tapHint, r.locked && { color: '#DC2626', fontWeight: '700' }]}>
+          {r.tests?.length ?? 0} test(s) · {r.locked ? 'Reports held — credit limit exceeded' : 'Tap for details ›'}
+        </Text>
       </TouchableOpacity>
     );
   };
@@ -282,14 +310,31 @@ export default function SampleReport() {
                 <Text style={styles.detailBarcode}>{sel?.barcode} · {sel?.status}</Text>
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
-                <TouchableOpacity style={styles.downloadAllBtn} onPress={downloadAllReports} disabled={pdfLoading === 'all'}>
-                  {pdfLoading === 'all'
-                    ? <ActivityIndicator color="#17B9A1" size="small" />
-                    : <Text style={styles.downloadAllBtnText}>⬇ Download ({(sel?.tests ?? []).filter((t: any) => t.result_id).length})</Text>}
-                </TouchableOpacity>
+                {sel?.locked ? (
+                  <TouchableOpacity style={styles.lockedBtn} onPress={showLockedAlert}>
+                    <Text style={styles.lockedBtnText}>🔒 Locked</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity style={styles.downloadAllBtn} onPress={downloadAllReports} disabled={pdfLoading === 'all'}>
+                    {pdfLoading === 'all'
+                      ? <ActivityIndicator color="#17B9A1" size="small" />
+                      : <Text style={styles.downloadAllBtnText}>⬇ Download ({(sel?.tests ?? []).filter((t: any) => t.result_id).length})</Text>}
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity onPress={() => setSel(null)}><Text style={styles.closeX}>✕</Text></TouchableOpacity>
               </View>
             </View>
+
+            {/* Credit notice — the tests, payments and history below stay
+                readable; only the reports themselves are held back. */}
+            {sel?.locked && (
+              <TouchableOpacity style={styles.lockNotice} onPress={showLockedAlert}>
+                <Text style={styles.lockNoticeTitle}>🔒 Your credit limit is exceeded</Text>
+                <Text style={styles.lockNoticeText}>
+                  Settle the outstanding from Manage Credit to view or download this report.
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* Tabs */}
             <View style={styles.tabRow}>
@@ -334,7 +379,7 @@ export default function SampleReport() {
                                 <Text style={styles.itemMain}>• {t.test_name}</Text>
                                 <Text style={styles.itemSub}>{t.doctor ?? 'No doctor'}{t.department ? ` · ${t.department}` : ''} · {t.bill_no ?? '—'}</Text>
                               </View>
-                              {t.result_id ? (
+                              {sel?.locked ? <LockedPdfBtn /> : t.result_id ? (
                                 <TouchableOpacity style={styles.reportPdfBtn} onPress={() => downloadReport(t.result_id, t.test_name)} disabled={pdfLoading === t.result_id}>
                                   {pdfLoading === t.result_id
                                     ? <ActivityIndicator color="#F97316" size="small" />
@@ -356,7 +401,7 @@ export default function SampleReport() {
                         </View>
                         <View style={{ alignItems: 'flex-end' }}>
                           <Text style={styles.itemPrice}>{inr(t.price)}</Text>
-                          {t.result_id ? (
+                          {sel?.locked ? <LockedPdfBtn /> : t.result_id ? (
                             <TouchableOpacity style={styles.reportPdfBtn} onPress={() => downloadReport(t.result_id, t.test_name)} disabled={pdfLoading === t.result_id}>
                               {pdfLoading === t.result_id
                                 ? <ActivityIndicator color="#F97316" size="small" />
@@ -496,6 +541,13 @@ const styles = StyleSheet.create({
   reportPdfBtnText: { color: '#F97316', fontSize: 11, fontWeight: '700' },
   downloadAllBtn:   { backgroundColor: '#17B9A115', borderWidth: 1, borderColor: '#17B9A1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 6 },
   downloadAllBtnText: { color: '#17B9A1', fontSize: 11, fontWeight: '700' },
+  lockedBtn:        { backgroundColor: '#DC262615', borderWidth: 1, borderColor: '#DC2626', borderRadius: 8,
+                      paddingHorizontal: 10, paddingVertical: 6, marginTop: 4 },
+  lockedBtnText:    { color: '#DC2626', fontSize: 11, fontWeight: '700' },
+  lockNotice:       { backgroundColor: '#DC26260D', borderWidth: 1, borderColor: '#DC262640', borderRadius: 10,
+                      padding: 11, marginBottom: 12 },
+  lockNoticeTitle:  { color: '#DC2626', fontSize: 13, fontWeight: '800' },
+  lockNoticeText:   { color: '#7F1D1D', fontSize: 11.5, marginTop: 3, lineHeight: 17 },
   noData:         { color: '#64748B', textAlign: 'center', paddingVertical: 24 },
   historyItem:    { paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
   historyRow:     { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 },

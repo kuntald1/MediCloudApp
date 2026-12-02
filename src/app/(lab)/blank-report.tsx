@@ -2,8 +2,9 @@
  * Blank Report — a report for a test no analyser ever sends.
  *
  * Search the billed tests the same way the Bills screen does, tick the ones
- * that need a report, and the server creates each with every parameter the
- * test declares and no values. They then open here to be typed in and saved,
+ * that need a report, and the server builds each with every parameter the
+ * test declares and no values. Building one writes nothing: the report is a
+ * preview until its own Save is pressed. They open here to be typed in,
  * so a hand-read test reaches the same report as a machine-read one. A test
  * going to an outside lab can be marked Outsourced from the same list instead.
  */
@@ -88,20 +89,39 @@ export default function BlankReport() {
   const toggle = (id: number) =>
     setPicked(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
 
+  // Tapping Create only asks the server what the report WOULD look like —
+  // preview=true builds the rows and rolls back, so nothing is written. A
+  // report opened and then abandoned leaves no trace in the database.
   const createBlank = async () => {
     if (picked.length === 0) { Alert.alert('Pick a test', 'Tick at least one test first.'); return; }
     setBusy(true);
     try {
-      const res = await fetch(`${API_BASE}/api/results/blank`, {
+      const res = await fetch(`${API_BASE}/api/results/blank?preview=true`, {
         method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ bill_item_ids: picked }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(errText(data.detail) || 'Could not create the report');
+      if (!res.ok) throw new Error(errText(data.detail) || 'Could not build the report');
       setMade(data.results ?? []);
     } catch (e: any) { Alert.alert('Error', e.message); }
     finally { setBusy(false); }
   };
+
+  // ...and this is what actually creates one, when its own editor needs a real
+  // row — on Save, or on Calculate / Add parameter, which cannot work without
+  // one. `made` is deliberately left alone: re-rendering the editor here would
+  // throw away whatever the user has just typed into it.
+  const materialize = useCallback(async (r: any): Promise<number | null> => {
+    if (r.id != null) return r.id;
+    if (!r.bill_item_id) return null;
+    const res = await fetch(`${API_BASE}/api/results/blank`, {
+      method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ bill_item_ids: [r.bill_item_id] }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(errText(data.detail) || 'Could not create the report');
+    return (data.results ?? [])[0]?.id ?? null;
+  }, []);
 
   // A report with real values is a tested one: move its billed test to "tested" so it
   // reaches the doctor's Report Validate queue. Tests already further along stay put.
@@ -241,10 +261,11 @@ export default function BlankReport() {
           <View style={{ marginTop: 20 }}>
             <Text style={styles.madeTitle}>Fill in the values</Text>
             <Text style={styles.madeSub}>
-              {made.length} report(s) ready — each saves on its own. A parameter left blank stays off the printed report.
+              {made.length} report(s) ready — each saves on its own, and nothing is stored until you press Save
+              on that report. A parameter left blank stays off the printed report.
             </Text>
             {made.map(r => (
-              <View key={r.id} style={styles.madeCard}>
+              <View key={r.bill_item_id ?? r.id} style={styles.madeCard}>
                 <View style={styles.madeHead}>
                   <Text style={styles.madeName} numberOfLines={1}>
                     {r.patient_name || '—'}  <Text style={styles.madeCode}>{r.barcode || '—'}</Text>
@@ -252,8 +273,10 @@ export default function BlankReport() {
                   <Text style={styles.madeMeta} numberOfLines={1}>{r.test_name} · {r.accession_number || '—'}</Text>
                 </View>
                 <View style={styles.madeBody}>
-                  <ResultEditor result={r} onSaved={data => {
-                    setMade(prev => prev.map(x => x.id === r.id
+                  <ResultEditor result={r} materialize={materialize} onSaved={data => {
+                    // match on the billed line, not the id — a preview row has
+                    // no id until its own Save creates one
+                    setMade(prev => prev.map(x => (x.bill_item_id ?? x.id) === (r.bill_item_id ?? r.id)
                       ? { ...x, parsed_data: data.parsed_data ?? x.parsed_data, note: data.note ?? x.note } : x));
                     markTested(r, data);
                   }} />
