@@ -577,7 +577,11 @@ export default function NewBill() {
       setPickedTests({}); setPickedGroups({}); setDiscType(''); setDiscVal('');
       setAccessions({}); setEffectivePrices({}); setTouchedAccessionIds(new Set());
       setWaPhone(patient?.phone ?? '');
-      Alert.alert('✅ Bill Created', `${data.bill_no}  ·  ${inr(data.total)}`);
+      // The money receipt is produced for every bill, paid or on credit — the
+      // web does the same on Generate Bill. Opening it from the alert keeps the
+      // share sheet from fighting the alert for the screen.
+      Alert.alert('✅ Bill Created', `${data.bill_no}  ·  ${inr(data.total)}`,
+        [{ text: 'Open Receipt', onPress: () => openReceipt(data.id, data.bill_no) }]);
     } catch (e: any) { Alert.alert('Error', e.message); }
     finally { setSaving(false); }
   };
