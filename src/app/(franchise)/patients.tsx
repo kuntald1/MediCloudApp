@@ -61,7 +61,9 @@ function isInRange(iso: string, from: string, to: string) {
 const BLANK_FORM = {
   patient_name: '', age: '', age_unit: 'Y' as 'Y' | 'M' | 'D', gender: 'Male',
   referral_doctor_id: null as number | null,
-  doctor_name: '',
+  // same default as the web form, so a walk-in registered from either side
+  // lands on the same doctor name instead of one being blank
+  doctor_name: 'Self',
   phone: '', abha_number: '', barcode: '', note: '',
   checklist: { diabetic: false, on_medication: false, hypertension: false, fasting_sample: false, pregnant: false },
 };
