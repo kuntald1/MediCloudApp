@@ -110,6 +110,10 @@ export default function Results() {
   const [zipBusy, setZipBusy]       = useState(false);
   const [pdfLoading, setPdfLoading] = useState<number | null>(null);
   const [combineLoading, setCombineLoading] = useState(false);
+  // What has already been downloaded on this phone — its card and test rows change
+  // colour and say so. Kept while the app is open.
+  const [done, setDone] = useState<Record<string, boolean>>({});
+  const markDone = (k: string) => setDone(prev => ({ ...prev, [k]: true }));
 
   // Detail modal
   const [sel, setSel] = useState<Result | null>(null);
@@ -463,6 +467,7 @@ export default function Results() {
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Report not accessible'); return; }
+      markDone(`r:${r.id}`);
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: `Report ${r.barcode}` });
       } else { Alert.alert('Saved', dl.uri); }
@@ -510,6 +515,7 @@ export default function Results() {
           { headers: { Authorization: `Bearer ${tok}` } }
         );
         if (dl.status === 200) {
+          markDone(`b:${barcode}`);
           if (await Sharing.isAvailableAsync()) {
             await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: `Reports ${barcode}` });
           } else { Alert.alert('Saved', dl.uri); }
@@ -547,9 +553,10 @@ export default function Results() {
   const renderGroup = ({ item: g }: { item: any }) => {
     const first = g.rows.find((r: Result) => !(r as any).locked) || g.rows[0];
     const selIn = !!sel && g.rows.some((r: Result) => r.id === sel.id);
+    const gDone = !!done[`b:${g.barcode}`];
     return (
-      <View style={[styles.card, selIn && { borderColor: '#F9731666' }]}>
-        <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={styles.gHead}>
+      <View style={[styles.card, selIn && { borderColor: '#F9731666' }, gDone && { borderColor: '#6366F1' }]}>
+        <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={[styles.gHead, gDone && { backgroundColor: '#EEF2FF' }]}>
           <View style={styles.avatar}><Text style={styles.avatarText}>{initialsOf(g.patient_name)}</Text></View>
           <View style={{ flex: 1 }}>
             <Text style={styles.name} numberOfLines={1}>{g.patient_name}</Text>
@@ -558,6 +565,7 @@ export default function Results() {
           <View style={{ alignItems: 'flex-end' }}>
             <Text style={styles.gTime}>{fmtDateTime(g.created_at)}</Text>
             <Text style={styles.gCount}>{g.tests.length} TEST{g.tests.length === 1 ? '' : 'S'}</Text>
+            {gDone ? <Text style={styles.doneTag}>✓ DOWNLOADED</Text> : null}
           </View>
         </TouchableOpacity>
         {g.tests.map((t: any, ti: number) => {
@@ -567,9 +575,10 @@ export default function Results() {
           // the row whose report is open — tinted and labelled, so it is never a
           // guess which test the panel below belongs to
           const tOpen = t.results.some((r: Result) => sel && r.id === sel.id);
+          const tDone = gDone || t.results.some((r: Result) => !!done[`r:${r.id}`]);
           return (
             <TouchableOpacity key={t.key} activeOpacity={0.7} onPress={() => openDetail(tf)}
-              style={[styles.tRow, ti > 0 && { borderTopWidth: 1, borderTopColor: '#F1F5F9' }, tOpen && styles.tRowOn]}>
+              style={[styles.tRow, ti > 0 && { borderTopWidth: 1, borderTopColor: '#F1F5F9' }, tDone && styles.tRowDone, tOpen && styles.tRowOn]}>
               <View style={{ flex: 1 }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <Text style={[styles.tName, tOpen && styles.tNameOn]}>{t.name || 'Test'}</Text>
@@ -579,6 +588,7 @@ export default function Results() {
                 {t.department ? <Text style={styles.tDept}>{t.department}</Text> : null}
               </View>
               <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                {tDone ? <Text style={styles.doneTag}>✓ DOWNLOADED</Text> : null}
                 {edited ? <View style={[styles.badge, { borderColor: '#7C3AED', backgroundColor: '#7C3AED14' }]}><Text style={[styles.badgeText, { color: '#7C3AED' }]}>✎ SAVED</Text></View> : null}
                 <View style={[styles.badge, { borderColor: c, backgroundColor: c + '14' }]}>
                   <Text style={[styles.badgeText, { color: c }]}>● {TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
@@ -1054,6 +1064,8 @@ const styles = StyleSheet.create({
   gCount:         { color: '#475569', fontSize: 10, fontWeight: '800', marginTop: 2 },
   tRow:           { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 11,
                     borderLeftWidth: 4, borderLeftColor: 'transparent' },
+  tRowDone:       { backgroundColor: 'rgba(99,102,241,0.09)', borderLeftColor: '#6366F1' },
+  doneTag:        { color: '#4338CA', fontSize: 10, fontWeight: '800', marginTop: 2 },
   tRowOn:         { backgroundColor: 'rgba(249,115,22,0.13)', borderLeftColor: '#F97316' },
   tName:          { color: '#0F172A', fontSize: 13.5, fontWeight: '700' },
   tNameOn:        { color: '#9A3412', fontWeight: '800' },

@@ -66,6 +66,10 @@ export default function FranchiseResults() {
   const [selLoading, setSelLoading] = useState(false);
   const [pdfLoading, setPdfLoading] = useState<number | null>(null);
   const [combineLoading, setCombineLoading] = useState(false);
+  // What has already been downloaded on this phone — its card and test rows change
+  // colour and say so. Kept while the app is open.
+  const [done, setDone] = useState<Record<string, boolean>>({});
+  const markDone = (k: string) => setDone(prev => ({ ...prev, [k]: true }));
 
   // Outsourced-result attachments — franchise only ever uses the any-role
   // read-only endpoint (attachments-for); upload/delete is lab-staff only.
@@ -105,25 +109,8 @@ export default function FranchiseResults() {
     );
   };
 
-  // A test that is not reported yet. The franchise now sees every one of its
-  // tests and where each stands, but the values wait for the report: a figure
-  // sitting on a tube no pathologist has validated is not a result yet. The
-  // server withholds them too, so this only explains what is already true.
-  const showHeldAlert = (name?: string, status?: string) => {
-    Alert.alert(
-      '🕓 Still on its way',
-      `${name || 'This test'} is ${status || 'in progress'}. Values are shown once the test has been `
-      + 'validated and reported. The report will appear here on its own — no need to ask the lab.',
-      [{ text: 'OK' }]
-    );
-  };
-
   const openDetail = async (r: Result) => {
     if (r.locked) { showLockedAlert(); return; }
-    if (testStatusOf(r) !== 'reported') {
-      showHeldAlert(r.billed_test_name || r.test_name, TEST_STATUS_LABEL[testStatusOf(r)] || testStatusOf(r));
-      return;
-    }
     setSel(r); setSelLoading(true);
     setAttachmentsForDl([]);
     if (isOutsourced(r)) fetchAttachmentsForDl(r.id);
@@ -205,6 +192,7 @@ export default function FranchiseResults() {
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Report not accessible'); return; }
+      markDone(`r:${r.id}`);
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: `Report ${r.barcode}` });
       } else { Alert.alert('Saved', dl.uri); }
@@ -249,6 +237,7 @@ export default function FranchiseResults() {
           { headers: { Authorization: `Bearer ${tok}` } }
         );
         if (dl.status === 200) {
+          markDone(`b:${barcode}`);
           if (await Sharing.isAvailableAsync()) {
             await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: `Reports ${barcode}` });
           } else { Alert.alert('Saved', dl.uri); }
@@ -335,14 +324,11 @@ export default function FranchiseResults() {
   }, [sel?.id, siblingKey]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const renderGroup = ({ item: g }: { item: any }) => {
-    // Tapping the patient header opens whichever of their tests can actually be
-    // read, so a barcode with one report out and two still coming opens on the
-    // one that is ready rather than on an explanation.
-    const first = g.rows.find((r: Result) => !r.locked && testStatusOf(r) === 'reported')
-               || g.rows.find((r: Result) => !r.locked) || g.rows[0];
+    const first = g.rows.find((r: Result) => !r.locked) || g.rows[0];
+    const gDone = !!done[`b:${g.barcode}`];
     return (
-      <View style={styles.card}>
-        <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={styles.gHead}>
+      <View style={[styles.card, gDone && { borderColor: '#6366F1' }]}>
+        <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={[styles.gHead, gDone && { backgroundColor: '#EEF2FF' }]}>
           <View style={styles.avatar}><Text style={styles.avatarText}>{initialsOf(g.patient_name)}</Text></View>
           <View style={{ flex: 1 }}>
             <Text style={styles.name} numberOfLines={1}>{g.patient_name}</Text>
@@ -351,26 +337,27 @@ export default function FranchiseResults() {
           <View style={{ alignItems: 'flex-end' }}>
             <Text style={styles.gTime}>{fmtDateTime(g.created_at)}</Text>
             <Text style={styles.gCount}>{g.tests.length} TEST{g.tests.length === 1 ? '' : 'S'}</Text>
+            {gDone ? <Text style={styles.doneTag}>✓ DOWNLOADED</Text> : null}
           </View>
         </TouchableOpacity>
         {g.tests.map((t: any, ti: number) => {
           const c = TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
           const tf = t.results.find((r: Result) => !r.locked) || t.results[0];
           const locked = t.results.some((r: Result) => r.locked);
-          // on its way, not out yet — the row shows the stage, the values wait
-          const held = !locked && t.status !== 'reported';
+          const tDone = gDone || t.results.some((r: Result) => !!done[`r:${r.id}`]);
           return (
-            <TouchableOpacity key={t.key} activeOpacity={0.7}
-              onPress={() => { if (held) { showHeldAlert(t.name, TEST_STATUS_LABEL[t.status] ?? t.status); return; }
-                               openDetail(tf); }}
-              style={[styles.tRow, ti > 0 && { borderTopWidth: 1, borderTopColor: '#F1F5F9' }]}>
+            <TouchableOpacity key={t.key} activeOpacity={0.7} onPress={() => openDetail(tf)}
+              style={[styles.tRow, ti > 0 && { borderTopWidth: 1, borderTopColor: '#F1F5F9' }, tDone && styles.tRowDone]}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.tName}>{t.name || 'Test'}{locked ? '  🔒' : held ? '  🕓' : ''}</Text>
+                <Text style={styles.tName}>{t.name || 'Test'}{locked ? '  🔒' : ''}</Text>
                 {t.accession ? <Text style={styles.tAcc}>{t.accession}</Text> : null}
                 {t.department ? <Text style={styles.tDept}>{t.department}</Text> : null}
               </View>
-              <View style={[styles.badge, { borderColor: c, backgroundColor: c + '14' }]}>
-                <Text style={[styles.badgeText, { color: c }]}>● {TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
+              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+                {tDone ? <Text style={styles.doneTag}>✓ DOWNLOADED</Text> : null}
+                <View style={[styles.badge, { borderColor: c, backgroundColor: c + '14' }]}>
+                  <Text style={[styles.badgeText, { color: c }]}>● {TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
+                </View>
               </View>
             </TouchableOpacity>
           );
@@ -575,6 +562,8 @@ const styles = StyleSheet.create({
   gCode:          { color: '#F97316', fontWeight: '700', fontSize: 12, marginTop: 1 },
   gTime:          { color: '#94A3B8', fontSize: 10.5 },
   gCount:         { color: '#475569', fontSize: 10, fontWeight: '800', marginTop: 2 },
+  tRowDone:       { backgroundColor: 'rgba(99,102,241,0.09)' },
+  doneTag:        { color: '#4338CA', fontSize: 10, fontWeight: '800', marginTop: 2 },
   tRow:           { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 11 },
   tName:          { color: '#0F172A', fontSize: 13.5, fontWeight: '700' },
   tAcc:           { color: '#C2410C', fontSize: 11, fontWeight: '700', marginTop: 2 },

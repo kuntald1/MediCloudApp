@@ -194,7 +194,7 @@ export default function Bills() {
         base: {
           patientName: bill?.patient_name ?? 'Patient',
           testName: '',
-          ageSex: ageSexText(bill?.patient_age, bill?.patient_gender),
+          ageSex: ageSexText(bill?.patient_age, bill?.patient_gender, (bill as any)?.patient_age_unit),
           accession: String(it.accession_number).trim(),
         },
         names: [],
@@ -504,7 +504,7 @@ export default function Bills() {
     try {
       // the tube's own sticker: every test in this tube is named on it
       const label = tubeLabels(sel).find(l => accKey(l.accession) === accKey(accession))
-        ?? { patientName: sel?.patient_name ?? 'Patient', testName, ageSex: ageSexText((sel as any)?.patient_age, (sel as any)?.patient_gender), accession };
+        ?? { patientName: sel?.patient_name ?? 'Patient', testName, ageSex: ageSexText((sel as any)?.patient_age, (sel as any)?.patient_gender, (sel as any)?.patient_age_unit), accession };
       const html = await buildLabelsHtml([label]);
       await Print.printAsync({ html });
     } catch (e: any) {

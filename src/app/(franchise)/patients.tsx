@@ -2,6 +2,7 @@ import { authHeader, API_BASE, getToken } from '../../../src/utils/auth';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { router } from 'expo-router';
+import { AGE_UNITS, ageText } from '../../components/labelText';
 import React, { useState, useCallback, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, FlatList,
@@ -30,7 +31,7 @@ const STATUS_FLOW = [
 
 interface Patient {
   id: number; barcode: string; patient_name: string;
-  age: number; gender: string; doctor_name: string;
+  age: number; age_unit?: string | null; gender: string; doctor_name: string;
   abha_number: string | null; status: string;
   collected_by_name?: string | null; branch_name?: string | null; franchise_name?: string | null;
   created_at: string; tests_summary: string[]; phone: string | null;
@@ -58,7 +59,7 @@ function isInRange(iso: string, from: string, to: string) {
 }
 
 const BLANK_FORM = {
-  patient_name: '', age: '', gender: 'Male',
+  patient_name: '', age: '', age_unit: 'Y' as 'Y' | 'M' | 'D', gender: 'Male',
   referral_doctor_id: null as number | null,
   doctor_name: '',
   phone: '', abha_number: '', barcode: '', note: '',
@@ -286,6 +287,7 @@ export default function FranchisePatients() {
       const payload: any = {
         patient_name: form.patient_name.trim(),
         age: form.age ? parseInt(form.age) : null,
+        age_unit: form.age_unit || 'Y',
         gender: form.gender,
         doctor_name: form.doctor_name || null,
         referral_doctor_id: form.referral_doctor_id,
@@ -333,6 +335,7 @@ export default function FranchisePatients() {
     setForm({
       patient_name: p.patient_name ?? '',
       age: p.age != null ? String(p.age) : '',
+      age_unit: ((p.age_unit as 'Y' | 'M' | 'D') || 'Y'),
       gender: p.gender || 'Male',
       referral_doctor_id: p.referral_doctor_id ?? null,
       doctor_name: p.doctor_name || '',
@@ -375,7 +378,7 @@ export default function FranchisePatients() {
         </View>
         <Text style={styles.patientName}>{p.patient_name}</Text>
         <View style={styles.metaRow}>
-          <Text style={styles.meta}>👤 {p.age}y / {p.gender}</Text>
+          <Text style={styles.meta}>👤 {ageText(p.age, p.age_unit)} / {p.gender}</Text>
           <Text style={styles.dot}>·</Text>
           <Text style={styles.meta}>🩺 {p.doctor_name}</Text>
         </View>
@@ -598,6 +601,18 @@ export default function FranchisePatients() {
               </View>
             </View>
 
+            {/* What the age counts. A baby is 20 days old, not 0 years old, and
+                the report and the reference ranges both read this. */}
+            <Text style={styles.fieldLabel}>Age in</Text>
+            <View style={styles.genderRow}>
+              {AGE_UNITS.map(u => (
+                <TouchableOpacity key={u.key} style={[styles.genderBtn, form.age_unit === u.key && styles.genderBtnActive]}
+                  onPress={() => setForm(f => ({ ...f, age_unit: u.key }))}>
+                  <Text style={[styles.genderText, form.age_unit === u.key && { color: '#fff' }]}>{u.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             {formError && (
               <View style={styles.formErrorBox}>
                 <Text style={styles.formErrorText}>⚠️ {formError}</Text>
@@ -705,6 +720,13 @@ export default function FranchisePatients() {
                   onPress={() => { setForm(f => ({ ...f, referral_doctor_id: null, doctor_name: '' })); setShowDoctorPicker(false); }}>
                   <Text style={{ color: '#475569', fontSize: 14 }}>-- None --</Text>
                 </TouchableOpacity>
+                {/* the commonest choice, and the same word the web form uses */}
+                {(!doctorSearch.trim() || 'self'.includes(doctorSearch.trim().toLowerCase())) && (
+                  <TouchableOpacity style={[styles.patItem, form.doctor_name === 'Self' && styles.patItemSel]}
+                    onPress={() => { setForm(f => ({ ...f, referral_doctor_id: null, doctor_name: 'Self' })); setShowDoctorPicker(false); }}>
+                    <Text style={styles.patName}>Self</Text>
+                  </TouchableOpacity>
+                )}
                 {filteredDoctors.map(d => (
                   <TouchableOpacity key={d.id} style={[styles.patItem, form.referral_doctor_id === d.id && styles.patItemSel]}
                     onPress={() => { setForm(f => ({ ...f, referral_doctor_id: d.id, doctor_name: d.name })); setShowDoctorPicker(false); }}>

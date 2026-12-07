@@ -775,7 +775,7 @@ export default function NewBill() {
       const html = await buildLabelsHtml([{
         patientName: patient?.patient_name ?? 'Patient',
         testName: g.names.join(', '),
-        ageSex: ageSexText(patient?.age, patient?.gender),
+        ageSex: ageSexText(patient?.age, patient?.gender, (patient as any)?.age_unit),
         accession: code,
       }]);
       await Print.printAsync({ html });
@@ -792,7 +792,7 @@ export default function NewBill() {
       .map(g => ({
         patientName: patient?.patient_name ?? 'Patient',
         testName: g.names.join(', '),
-        ageSex: ageSexText(patient?.age, patient?.gender),
+        ageSex: ageSexText(patient?.age, patient?.gender, (patient as any)?.age_unit),
         accession: accessions[g.key],
       }));
     if (items.length === 0) { Alert.alert('Nothing to print', 'Add tests and wait for accession numbers to be generated first.'); return; }
