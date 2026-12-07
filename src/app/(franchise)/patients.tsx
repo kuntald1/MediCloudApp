@@ -10,6 +10,14 @@ import {
   Alert, Switch, ScrollView, KeyboardAvoidingView, Platform,
 } from 'react-native';
 
+// With / Without Header choice for a report PDF (Without = for letterhead paper)
+const askHeader = (go: (withHeader: boolean) => void) => Alert.alert('Report layout', 'Choose a layout for the report.', [
+  { text: 'With Header', onPress: () => go(true) },
+  { text: 'Without Header (for letterhead paper)', onPress: () => go(false) },
+  { text: 'Cancel', style: 'cancel' },
+]);
+
+
 const STATUS_CONFIG: Record<string, { color: string; label: string }> = {
   pending:         { color: '#F59E0B', label: 'Pending' },
   collected:       { color: '#3B82F6', label: 'Collected' },
@@ -179,7 +187,7 @@ export default function FranchisePatients() {
   const [reportLoading, setReportLoading] = useState(false);
 
   // View/Share Report
-  const viewReport = async (p: Patient) => {
+  const viewReport = async (p: Patient, withHeader: boolean = true) => {
     setReportLoading(true);
     try {
       const tok = getToken();
@@ -190,9 +198,9 @@ export default function FranchisePatients() {
       const list = Array.isArray(results) ? results : [];
       if (list.length === 0) { Alert.alert('No Report', 'No report found for this patient yet.'); return; }
       const reported = list.find((r: any) => r.lifecycle_status === 'reported') ?? list[0];
-      const fileUri = FileSystem.cacheDirectory + `Report_${p.barcode}.pdf`;
+      const fileUri = FileSystem.cacheDirectory + `Report_${p.barcode}${withHeader ? '' : '_noheader'}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/${reported.id}/pdf`, fileUri,
+        `${API_BASE}/api/results/${reported.id}/pdf?with_header=${withHeader}`, fileUri,
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Report not ready or not accessible.'); return; }
@@ -489,7 +497,7 @@ export default function FranchisePatients() {
             </View>
 
             <TouchableOpacity style={styles.actionItem}
-              onPress={() => selectedPatient && viewReport(selectedPatient)} disabled={reportLoading}>
+              onPress={() => selectedPatient && askHeader(h => viewReport(selectedPatient, h))} disabled={reportLoading}>
               <Text style={styles.actionIcon}>📄</Text>
               <Text style={styles.actionLabel}>View / Share Report</Text>
               {reportLoading ? <ActivityIndicator color="#17B9A1" size="small" /> : <Text style={styles.actionArrow}>›</Text>}

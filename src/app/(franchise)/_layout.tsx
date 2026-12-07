@@ -4,7 +4,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Modal, FlatList }
 import { router, usePathname, useNavigation } from 'expo-router';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Image } from 'expo-image';
-import { authHeader, API_BASE } from '../../../src/utils/auth';
+import { authHeader, API_BASE, getUser } from '../../../src/utils/auth';
 
 const FRANCHISE_MENUS = [
   { name: 'dashboard',      title: 'Dashboard',      icon: '📊' },
@@ -111,6 +111,17 @@ function MenuButton() {
 
 function CustomDrawer({ navigation }: { navigation: any }) {
   const pathname = usePathname();
+  // the logged-in franchise's own code, shown in bold under the portal name.
+  // /api/admin/franchises returns only the caller's franchise for this role.
+  const [franchiseCode, setFranchiseCode] = useState('');
+  useEffect(() => {
+    let live = true;
+    fetch(`${API_BASE}/api/admin/franchises`, { headers: authHeader() })
+      .then(r => r.ok ? r.json() : []).then(d => { if (live && Array.isArray(d) && d[0]) setFranchiseCode(String(d[0].code || '').trim()); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+  const meName = getUser()?.full_name || getUser()?.email || '';
   return (
     <View style={{ flex: 1, backgroundColor: '#F8FAFC' }}>
       <View style={[styles.drawerHeader, { flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
@@ -118,6 +129,8 @@ function CustomDrawer({ navigation }: { navigation: any }) {
         <View>
           <Text style={styles.drawerLogo}>Healthycian</Text>
           <Text style={styles.drawerRole}>Franchise Portal v1.0</Text>
+          {!!franchiseCode && <Text style={styles.drawerCode}>{franchiseCode}</Text>}
+          {!!meName && <Text style={styles.drawerUser} numberOfLines={1}>{meName}</Text>}
         </View>
       </View>
       <ScrollView contentContainerStyle={{ paddingVertical: 8 }}>
@@ -169,6 +182,8 @@ const styles = StyleSheet.create({
   drawerLogoImg:   { width: 34, height: 34 },
   drawerLogo:      { fontSize: 18, fontWeight: 'bold', color: '#0F172A' },
   drawerRole:      { fontSize: 12, color: '#10B981', marginTop: 2 },
+  drawerCode:      { fontSize: 15, fontWeight: '800', color: '#0F172A', marginTop: 4 },
+  drawerUser:      { fontSize: 11.5, color: '#64748B', marginTop: 1, maxWidth: 190 },
   menuBtn:         { paddingHorizontal: 14, paddingVertical: 6 },
   menuBtnIcon:     { fontSize: 22, color: '#0F172A' },
   menuItem:        { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 16, borderRadius: 8, marginHorizontal: 8 },

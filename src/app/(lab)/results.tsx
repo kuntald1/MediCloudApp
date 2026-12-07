@@ -2,6 +2,7 @@ import { authHeader, API_BASE, getToken, getUser } from '../../../src/utils/auth
 import TestFilter, { splitTestFilter, useTestOptions } from '../../components/TestFilter';
 import DepartmentFilter, { useDepartments } from '../../components/DepartmentFilter';
 import MergedEditor from '../../components/MergedEditor';
+import ReportValueEditor from '../../components/ReportValueEditor';
 import { uploadPickedFile } from '../../../src/utils/uploadPickedFile';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
@@ -106,6 +107,8 @@ export default function Results() {
   const [fromDate, setFromDate]     = useState(TODAY);
   const [toDate, setToDate]         = useState(TODAY);
   const [stage, setStage]           = useState('');
+  // "Saved by hand": the list opens on the tests nobody has confirmed yet (same as the web page)
+  const [editedFilter, setEditedFilter] = useState<'' | 'yes' | 'no'>('no');
   const [picker, setPicker]         = useState<'org' | 'stage' | 'from' | 'to' | null>(null);
   const [zipBusy, setZipBusy]       = useState(false);
   const [pdfLoading, setPdfLoading] = useState<number | null>(null);
@@ -189,7 +192,7 @@ export default function Results() {
   };
 
   const activeFilters = [orgId, patientId.trim(), fromDate, toDate, stage, testPick, deptPick].filter(Boolean).length;
-  const clearFilters = () => { setOrgId(null); setPatientId(''); setFromDate(TODAY); setToDate(TODAY); setStage(''); setTestPick(''); };
+  const clearFilters = () => { setOrgId(null); setPatientId(''); setFromDate(TODAY); setToDate(TODAY); setStage(''); setTestPick(''); setEditedFilter('no'); };
 
   const fetchResults = useCallback(async () => {
     try {
@@ -241,7 +244,11 @@ export default function Results() {
         g.tests.get(tkey).results.push(r);
       });
     });
-    return order.map(g => ({ ...g, tests: [...g.tests.values()] }));
+    return order.map(g => ({ ...g, tests: [...g.tests.values()] }))
+      .map((g: any) => editedFilter
+        ? { ...g, tests: g.tests.filter((t: any) => (editedFilter === 'yes') === !!t.edited) }
+        : g)
+      .filter((g: any) => g.tests.length);
   })();
 
   // Edit All: the same patient cards, restricted to what can be edited, filtered by the search box
@@ -256,6 +263,42 @@ export default function Results() {
       return String(g.patient_name || '').toLowerCase().includes(q) || String(g.barcode || '').toLowerCase().includes(q)
         || g.rows.some((r: Result) => String(r.accession_number || '').toLowerCase().includes(q));
     });
+
+  // Which of a patient's tests are Reported — locked in the value editor. Read from every
+  // row, not the filtered tests: a Reported test already saved by hand is filtered out of
+  // `g.tests` but must still stay locked.
+  const reportedIdsOf = (rows: Result[]) => [...new Set(rows.flatMap((r: any) => isOutsourced(r) ? [] : ((r.billed_tests || []) as any[])
+    .filter(bt => bt.test_id != null && (bt.status || testStatusOf(r)) === 'reported').map(bt => bt.test_id as number)))];
+
+  // Edit All (patients): everyone with a test not yet saved by hand. Fixed when the window opens,
+  // so a patient does not vanish from the list the moment their last test is saved.
+  const unsavedPatients = patientGroups
+    .filter((g: any) => g.tests.some((t: any) => !t.edited && t.status !== 'reported' && t.status !== 'outsource' && t.results.some((r: Result) => editIds.has(r.id))))
+    .map((g: any) => ({
+      key: g.key, name: g.patient_name, barcode: g.barcode,
+      ids: g.rows.filter((r: Result) => editIds.has(r.id) && !isOutsourced(r)).map((r: Result) => r.id),
+      reportedIds: reportedIdsOf(g.rows),
+      accession: (g.rows.find((r: Result) => r.accession_number) || {} as any).accession_number,
+      tests: g.tests.filter((t: any) => !t.edited && t.status !== 'reported').length,
+    }))
+    .filter((pt: any) => pt.ids.length);
+  const [multiEdit, setMultiEdit] = useState<null | { patients: any[]; active: number | null; touched: Record<string, boolean> }>(null);
+  const [editPdfOpen, setEditPdfOpen] = useState(false);   // "Edit PDF" on the open report
+
+  // after the value editor saves: show it in the list at once, then read back which tests carry the mark
+  const afterValuesSaved = (list: { id: number; updated: any }[]) => {
+    list.forEach(({ id, updated }) => {
+      afterRowSaved(id, updated);
+      if (sel && id === sel.id) setSel(prev => prev ? { ...prev, parsed_data: updated.parsed_data ?? prev.parsed_data, note: updated.note ?? prev.note } : prev);
+    });
+    setViewTick(t => t + 1);
+    fetchResults();
+  };
+  const multiSaved = (list: { id: number; updated: any }[]) => {
+    afterValuesSaved(list);
+    setMultiEdit(prev => (prev && prev.active != null) ? { ...prev, touched: { ...prev.touched, [prev.patients[prev.active]?.key]: true } } : prev);
+  };
+  const selGroupRows = sel ? results.filter(r => r.barcode === sel.barcode) : [];
 
   const siblingIds = sel ? results.filter(r => r.id != null && r.barcode === sel.barcode && !isOutsourced(r) && !(r as any).locked).map(r => r.id) : [];
   const siblingKey = siblingIds.join(',');
@@ -611,6 +654,15 @@ export default function Results() {
           placeholder="🔍  Search by patient name..." placeholderTextColor="#475569"
           onSubmitEditing={fetchResults} returnKeyType="search" />
 
+        <View style={styles.savedRow}>
+          <Text style={styles.savedLbl}>SAVED BY HAND</Text>
+          {([['', 'All'], ['yes', 'Saved'], ['no', 'Not saved']] as const).map(([v, l]) => (
+            <TouchableOpacity key={v || 'all'} style={[styles.savedChip, editedFilter === v && styles.savedChipOn]} onPress={() => setEditedFilter(v)}>
+              <Text style={[styles.savedChipText, editedFilter === v && { color: '#fff' }]}>{l}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
         <TouchableOpacity style={styles.moreBtn} onPress={() => setShowFilters(v => !v)}>
           <Text style={styles.moreText}>{showFilters ? '▾' : '▸'}  More filters & Download Zip{activeFilters ? `  ·  ${activeFilters} on` : ''}</Text>
         </TouchableOpacity>
@@ -663,6 +715,12 @@ export default function Results() {
                   disabled={editableResults.length === 0}
                   onPress={() => { setOpenRows({}); setEditSearch(''); setEditAllOpen(true); }}>
                   <Text style={styles.editAllText}>✎  Edit All ({editableResults.length})</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.editAllBtn, { borderColor: 'rgba(124,58,237,0.5)' }, unsavedPatients.length === 0 && { opacity: 0.5 }]}
+                  disabled={unsavedPatients.length === 0}
+                  onPress={() => setMultiEdit({ patients: unsavedPatients, active: null, touched: {} })}>
+                  <Text style={[styles.editAllText, { color: '#6D28D9' }]}>✎  Edit All ({unsavedPatients.length})</Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -724,7 +782,7 @@ export default function Results() {
       )}
 
       {/* Detail modal — mirrors the web "Lab Report" side panel, with Edit */}
-      <Modal visible={!!sel} transparent animationType="slide" onRequestClose={closeDetail}>
+      <Modal visible={!!sel && !editPdfOpen} transparent animationType="slide" onRequestClose={closeDetail}>
         <View style={styles.overlay}>
           <View style={styles.modalBox}>
             {sel && (
@@ -738,6 +796,11 @@ export default function Results() {
                     {canEditSel && (
                       <TouchableOpacity onPress={startEdit}>
                         <Text style={styles.editLink}>✎ Edit</Text>
+                      </TouchableOpacity>
+                    )}
+                    {canEditSel && view && view.length > 0 && (
+                      <TouchableOpacity onPress={() => setEditPdfOpen(true)}>
+                        <Text style={[styles.editLink, { color: '#7C3AED' }]}>✎ Edit PDF</Text>
                       </TouchableOpacity>
                     )}
                     <TouchableOpacity onPress={closeDetail} style={styles.closeX}>
@@ -949,6 +1012,93 @@ export default function Results() {
         </View>
       </Modal>
 
+      {/* Edit PDF — the open report laid out like the printed one; only values change, Save / Calculate per test */}
+      <Modal visible={editPdfOpen && !!sel} transparent animationType="slide" onRequestClose={() => setEditPdfOpen(false)}>
+        <View style={styles.overlay}>
+          <View style={[styles.modalBox, { height: '94%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Edit PDF</Text>
+                <Text style={styles.modalSub} numberOfLines={1}>{sel?.patient_name} · {sel?.barcode}</Text>
+              </View>
+              <TouchableOpacity onPress={() => setEditPdfOpen(false)} style={styles.closeX}>
+                <Text style={styles.closeXText}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            {sel && editPdfOpen && (
+              <View style={{ flex: 1 }}>
+                <ReportValueEditor ids={siblingIds} results={results}
+                  info={{ name: sel.patient_name, barcode: sel.barcode, accession: sel.accession_number }}
+                  skipTestIds={reportedIdsOf(selGroupRows)} onSaved={afterValuesSaved} />
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Edit All (patients) — everyone with a test not saved by hand; tap a patient to edit all their tests */}
+      <Modal visible={!!multiEdit} transparent animationType="slide" onRequestClose={() => setMultiEdit(null)}>
+        <View style={styles.overlay}>
+          <View style={[styles.modalBox, { height: '94%' }]}>
+            {multiEdit && (() => {
+              const pt = multiEdit.active != null ? multiEdit.patients[multiEdit.active] : null;
+              const goto = (i: number) => setMultiEdit(prev => prev && ({ ...prev, active: i }));
+              return (
+                <>
+                  <View style={styles.modalHeader}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.modalTitle}>{pt ? pt.name : 'Edit All'}</Text>
+                      <Text style={styles.modalSub} numberOfLines={1}>
+                        {pt ? `${pt.barcode || '—'} · patient ${multiEdit.active! + 1} of ${multiEdit.patients.length}`
+                            : `${multiEdit.patients.length} patient(s) not saved by hand`}
+                      </Text>
+                    </View>
+                    <TouchableOpacity onPress={() => setMultiEdit(null)} style={styles.closeX}>
+                      <Text style={styles.closeXText}>✕</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {!pt ? (
+                    <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                      {multiEdit.patients.map((x: any, i: number) => (
+                        <TouchableOpacity key={x.key} style={styles.mpRow} onPress={() => goto(i)}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.mpName} numberOfLines={1}>{x.name || '—'}</Text>
+                            <Text style={styles.mpCode}>{x.barcode || '—'}</Text>
+                            <Text style={styles.mpMeta}>{x.tests} test(s) to save</Text>
+                          </View>
+                          {multiEdit.touched[x.key] ? <Text style={{ color: '#16A34A', fontWeight: '800', fontSize: 15 }}>✓</Text> : null}
+                          <Text style={styles.editAllChevron}>›</Text>
+                        </TouchableOpacity>
+                      ))}
+                      <View style={{ height: 12 }} />
+                    </ScrollView>
+                  ) : (
+                    <>
+                      <View style={styles.mpNav}>
+                        <TouchableOpacity style={styles.mpNavBtn} onPress={() => setMultiEdit(prev => prev && ({ ...prev, active: null }))}>
+                          <Text style={styles.mpNavText}>‹ Patients</Text>
+                        </TouchableOpacity>
+                        <View style={{ flex: 1 }} />
+                        <TouchableOpacity style={[styles.mpNavBtn, multiEdit.active === 0 && { opacity: 0.4 }]} disabled={multiEdit.active === 0}
+                          onPress={() => goto(multiEdit.active! - 1)}><Text style={styles.mpNavText}>‹ Prev</Text></TouchableOpacity>
+                        <TouchableOpacity style={[styles.mpNavBtn, multiEdit.active === multiEdit.patients.length - 1 && { opacity: 0.4 }]}
+                          disabled={multiEdit.active === multiEdit.patients.length - 1}
+                          onPress={() => goto(multiEdit.active! + 1)}><Text style={styles.mpNavText}>Next ›</Text></TouchableOpacity>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <ReportValueEditor key={pt.key} ids={pt.ids} results={results}
+                          info={{ name: pt.name, barcode: pt.barcode, accession: pt.accession }}
+                          skipTestIds={pt.reportedIds} onSaved={multiSaved} />
+                      </View>
+                    </>
+                  )}
+                </>
+              );
+            })()}
+          </View>
+        </View>
+      </Modal>
+
       {/* Edit All — one block per PATIENT (barcode): name, barcode and every test with its own status;
           open it to edit all that patient's tests together in report format. Each patient saves on its own. */}
       <Modal visible={editAllOpen} transparent animationType="slide" onRequestClose={() => setEditAllOpen(false)}>
@@ -1021,6 +1171,18 @@ export default function Results() {
 
 const styles = StyleSheet.create({
   // Edit All
+  savedRow:       { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
+  savedLbl:       { color: '#64748B', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.4, marginRight: 2 },
+  savedChip:      { borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#fff', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 },
+  savedChipOn:    { backgroundColor: '#F97316', borderColor: '#F97316' },
+  savedChipText:  { color: '#475569', fontSize: 12, fontWeight: '700' },
+  mpRow:          { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 11, marginBottom: 8, backgroundColor: '#F8FAFC' },
+  mpName:         { color: '#0F172A', fontSize: 14.5, fontWeight: '800' },
+  mpCode:         { color: '#C2410C', fontSize: 12, fontWeight: '700', marginTop: 1 },
+  mpMeta:         { color: '#94A3B8', fontSize: 11, marginTop: 2 },
+  mpNav:          { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
+  mpNavBtn:       { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, backgroundColor: '#fff' },
+  mpNavText:      { color: '#475569', fontSize: 12, fontWeight: '700' },
   editAllBtn:     { flex: 1, borderWidth: 1.5, borderColor: 'rgba(249,115,22,0.5)', backgroundColor: '#fff',
                     borderRadius: 10, paddingVertical: 11, alignItems: 'center' },
   editAllText:    { color: '#C2410C', fontWeight: 'bold', fontSize: 13 },

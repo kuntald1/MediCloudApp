@@ -8,6 +8,7 @@ const toYMD = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(
 import { router, useFocusEffect } from 'expo-router';
 import { scanBridge } from '../../scanBridge';
 import DepartmentFilter, { useDepartments, todayStr } from '../../components/DepartmentFilter';
+import TestFilter, { useTestOptions, splitTestFilter } from '../../components/TestFilter';
 
 const STATUS_FLOW = [
   { key: 'collected',  label: '🧪 Collected',  color: '#3B82F6' },
@@ -38,6 +39,8 @@ export default function ChangeStatus() {
   const [deptPick, setDeptPick]   = useState('');
   const [orgs, setOrgs]           = useState<{ id: number; name: string }[]>([]);
   const depts                     = useDepartments();
+  const [testPick, setTestPick]   = useState('');           // 't:ID' (test) or 'p:ID' (group)
+  const testOptions               = useTestOptions();
   const [results, setResults]     = useState<any[]>([]);
   const [selected, setSelected]   = useState<any[]>([]);
   const [searching, setSearching] = useState(false);
@@ -75,6 +78,7 @@ export default function ChangeStatus() {
       if (toDate.trim())     params.set('date_to', toDate.trim());
       if (orgPick)           params.set('organization_id', orgPick);
       if (deptPick)          params.set('department_id', deptPick);
+      Object.entries(splitTestFilter(testPick)).forEach(([k, v]) => params.set(k, v));
       if (barcode.trim())    params.set('barcode', barcode.trim());
       if (accession.trim())  params.set('accession_number', accession.trim());
       const res  = await fetch(`${API_BASE}/api/sample-status/search?${params.toString()}`, { headers: authHeader() });
@@ -213,6 +217,9 @@ export default function ChangeStatus() {
             <View style={{ marginBottom: 12 }}>
               <DepartmentFilter value={deptPick} onChange={setDeptPick} depts={depts} />
             </View>
+            <View style={{ marginBottom: 12 }}>
+              <TestFilter value={testPick} onChange={setTestPick} options={testOptions} />
+            </View>
 
             <Text style={styles.fieldLabel}>Barcode</Text>
             <TextInput style={styles.fieldInput} value={barcode} onChangeText={setBarcode}
@@ -252,6 +259,11 @@ export default function ChangeStatus() {
           )}
 
           {/* Results */}
+          {!searching && (
+            <Text style={{ paddingHorizontal: 14, paddingTop: 8, fontSize: 12, fontWeight: '700', color: '#64748B' }}>
+              {results.length} row(s){results.length >= 200 ? ' — showing the first 200, narrow the filters to see the rest' : ''}
+            </Text>
+          )}
           {searching ? <ActivityIndicator color="#17B9A1" style={{ marginTop: 48 }} /> : (
             <FlatList data={results} keyExtractor={r => r.id.toString()}
               contentContainerStyle={{ padding: 12, paddingBottom: 32 }}

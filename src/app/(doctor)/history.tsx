@@ -8,6 +8,14 @@ import {
   RefreshControl, Modal, ScrollView, Alert, Platform,
 } from 'react-native';
 
+// With / Without Header choice for a report PDF (Without = for letterhead paper)
+const askHeader = (go: (withHeader: boolean) => void) => Alert.alert('Report layout', 'Choose a layout for the report.', [
+  { text: 'With Header', onPress: () => go(true) },
+  { text: 'Without Header (for letterhead paper)', onPress: () => go(false) },
+  { text: 'Cancel', style: 'cancel' },
+]);
+
+
 interface ValidatedReport {
   id: number; barcode: string; patient_name: string; age?: number | null; gender?: string;
   status: string; needs_history: boolean; assigned_doctor_id?: number | null;
@@ -81,13 +89,13 @@ export default function ValidateHistory() {
 
   const closeDetail = () => setSel(null);
 
-  const viewPDF = async (resultId: number, barcode: string) => {
+  const viewPDF = async (resultId: number, barcode: string, withHeader: boolean = true) => {
     setPdfLoading(resultId);
     try {
       const tok = getToken();
       const fileUri = FileSystem.cacheDirectory + `Report_${barcode}_${resultId}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/${resultId}/pdf`, fileUri,
+        `${API_BASE}/api/results/${resultId}/pdf?with_header=${withHeader}`, fileUri,
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Report not accessible'); return; }
@@ -100,7 +108,7 @@ export default function ValidateHistory() {
 
   // Combine every result on this report into one PDF (mirrors the web
   // "Download (N)" button on Validate History)
-  const downloadCombined = async () => {
+  const downloadCombined = async (withHeader: boolean = true) => {
     if (!sel) return;
     const ids = (sel.results ?? []).map(r => r.id);
     if (ids.length === 0) return;
@@ -109,7 +117,7 @@ export default function ValidateHistory() {
       const tok = getToken();
       const fileUri = FileSystem.cacheDirectory + `Reports_${sel.barcode}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}`, fileUri,
+        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}`, fileUri,
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Could not download combined report'); return; }
@@ -123,7 +131,7 @@ export default function ValidateHistory() {
   // Same as above, but usable directly from a list row — the /reports/validated
   // list already includes each row's result_ids, so no detail fetch is needed.
   const [rowDownloadingId, setRowDownloadingId] = useState<number | null>(null);
-  const downloadRow = async (item: ValidatedReport) => {
+  const downloadRow = async (item: ValidatedReport, withHeader: boolean = true) => {
     const ids = item.result_ids ?? [];
     if (ids.length === 0) return;
     setRowDownloadingId(item.id);
@@ -131,7 +139,7 @@ export default function ValidateHistory() {
       const tok = getToken();
       const fileUri = FileSystem.cacheDirectory + `Reports_${item.barcode}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}`, fileUri,
+        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}`, fileUri,
         { headers: { Authorization: `Bearer ${tok}` } }
       );
       if (dl.status !== 200) { Alert.alert('Error', 'Could not download report'); return; }
@@ -158,7 +166,7 @@ export default function ValidateHistory() {
       <View style={styles.cardBottomRow}>
         <Text style={styles.validatedMeta}>✓ Validated {fmtDate(item.validated_at)}</Text>
         {(item.result_ids ?? []).length > 0 && (
-          <TouchableOpacity style={styles.rowDownloadBtn} onPress={() => downloadRow(item)} disabled={rowDownloadingId === item.id}>
+          <TouchableOpacity style={styles.rowDownloadBtn} onPress={() => askHeader(h => downloadRow(item, h))} disabled={rowDownloadingId === item.id}>
             {rowDownloadingId === item.id
               ? <ActivityIndicator color="#8B5CF6" size="small" />
               : <Text style={styles.rowDownloadBtnText} numberOfLines={1}>
@@ -227,7 +235,7 @@ export default function ValidateHistory() {
                     <Text style={styles.validatedPillText}>✓ Validated {fmtDate(sel.validated_at)}</Text>
                   </View>
                   {(sel.results ?? []).length > 1 && (
-                    <TouchableOpacity style={styles.downloadAllBtn} onPress={downloadCombined} disabled={combineLoading}>
+                    <TouchableOpacity style={styles.downloadAllBtn} onPress={() => askHeader(h => downloadCombined(h))} disabled={combineLoading}>
                       {combineLoading ? <ActivityIndicator color="#8B5CF6" size="small" /> : (
                         <Text style={styles.downloadAllBtnText} numberOfLines={1}>⬇ Download ({(sel.results ?? []).length})</Text>
                       )}
@@ -261,7 +269,7 @@ export default function ValidateHistory() {
                       <Text style={styles.resultName} numberOfLines={2}>
                         {r.test_name}{r.accession_number ? <Text style={styles.accessionTag}>  ·  {r.accession_number}</Text> : null}
                       </Text>
-                      <TouchableOpacity style={styles.pdfBtn} onPress={() => viewPDF(r.id, sel.barcode)} disabled={pdfLoading === r.id}>
+                      <TouchableOpacity style={styles.pdfBtn} onPress={() => askHeader(h => viewPDF(r.id, sel.barcode, h))} disabled={pdfLoading === r.id}>
                         <Text style={styles.pdfBtnText}>{pdfLoading === r.id ? 'Loading…' : '📄 View Full Report (PDF)'}</Text>
                       </TouchableOpacity>
                     </View>

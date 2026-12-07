@@ -8,6 +8,14 @@ import {
 } from 'react-native';
 import MergedEditor from '../../components/MergedEditor';
 
+// With / Without Header choice for a report PDF (Without = for letterhead paper)
+const askHeader = (go: (withHeader: boolean) => void) => Alert.alert('Report layout', 'Choose a layout for the report.', [
+  { text: 'With Header', onPress: () => go(true) },
+  { text: 'Without Header (for letterhead paper)', onPress: () => go(false) },
+  { text: 'Cancel', style: 'cancel' },
+]);
+
+
 interface PendingReport {
   id: number; barcode: string; patient_name: string; age?: number | null; gender?: string;
   status: string; needs_history: boolean; assigned_doctor_id?: number | null;
@@ -143,7 +151,7 @@ export default function ReportValidate() {
   // Download the report PDF with the auth token → open the share sheet. One
   // test of a shared tube prints on its own; without a test id it is the whole
   // report, exactly as the web's View PDF does it.
-  const viewPDF = async (testId: number | null, title: string, tag: number) => {
+  const viewPDF = async (testId: number | null, title: string, tag: number, withHeader: boolean = true) => {
     if (!idsKey) { Alert.alert('Report', 'Nothing to show yet'); return; }
     setPdfLoading(tag);
     try {
@@ -151,7 +159,7 @@ export default function ReportValidate() {
       const safe = String(title || 'Report').replace(/[^A-Za-z0-9]+/g, '_').slice(0, 40);
       const fileUri = FileSystem.cacheDirectory + `Report_${sel?.barcode ?? ''}_${safe}.pdf`;
       const dl = await FileSystem.downloadAsync(
-        `${API_BASE}/api/results/combined-pdf?ids=${idsKey}&with_header=true`
+        `${API_BASE}/api/results/combined-pdf?ids=${idsKey}&with_header=${withHeader}`
           + (testId != null ? `&test_id=${testId}` : ''),
         fileUri, { headers: { Authorization: `Bearer ${tok}` } }
       );
@@ -321,7 +329,7 @@ export default function ReportValidate() {
                             <TouchableOpacity style={styles.editResultBtn} onPress={() => setEditKey(key)}>
                               <Text style={styles.editResultBtnText}>✎ Edit</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={styles.pdfBtn} onPress={() => viewPDF(pn.test_id ?? null, pn.title, pi)} disabled={pdfLoading === pi}>
+                            <TouchableOpacity style={styles.pdfBtn} onPress={() => askHeader(h => viewPDF(pn.test_id ?? null, pn.title, pi, h))} disabled={pdfLoading === pi}>
                               <Text style={styles.pdfBtnText}>{pdfLoading === pi ? 'Loading…' : '📄 PDF'}</Text>
                             </TouchableOpacity>
                             {!isAdminUser && !done && (
