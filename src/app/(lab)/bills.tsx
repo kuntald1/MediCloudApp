@@ -84,6 +84,7 @@ interface Bill {
   total: number; paid: number; status: string; created_at: string;
   organization_name?: string; discount_amount?: number; subtotal?: number;
   collected_by_name?: string | null; branch_name?: string | null;
+  collection_time?: string | null;
   items?: any[]; payments?: any[]; phone?: string | null;
   cancel_reason?: string | null; cancelled_at?: string | null;
 }
@@ -118,6 +119,11 @@ export default function Bills() {
   // Detail modal
   const [sel, setSel]           = useState<Bill | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [collDraft, setCollDraft] = useState<Date | null>(null);
+  const [showCollPicker, setShowCollPicker] = useState<'date' | 'time' | null>(null);
+  const [collBusy, setCollBusy] = useState(false);
+  const [recvBusy, setRecvBusy] = useState(false);
+  const [recvDone, setRecvDone] = useState(false);
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
   const [editValue, setEditValue]         = useState('');
   const [savingAccession, setSavingAccession] = useState(false);
@@ -226,10 +232,62 @@ export default function Bills() {
   const openBill = async (b: Bill) => {
     setSel(b); setDetailLoading(true); setWaPhone(b.phone ?? ''); setWaiting(false);
     setCancelOpen(false); setCancelReason('');
+    setCollDraft(b.collection_time ? new Date(b.collection_time) : null);
+    setRecvDone(false);
     try {
       const res = await fetch(`${API_BASE}/api/billing/bills/${b.id}`, { headers: authHeader() });
-      if (res.ok) { const full = await res.json(); setSel(full); }
+      if (res.ok) {
+        const full = await res.json();
+        setSel(full);
+        setCollDraft(full.collection_time ? new Date(full.collection_time) : null);
+      }
     } catch {} finally { setDetailLoading(false); }
+  };
+
+  // ── SAMPLE · COLLECTION & RECEIVING ───────────────────────────────────────
+  // When a sample was actually drawn is not always when the bill was typed —
+  // a home collection is entered hours later. The drawn time is stored on the
+  // patient, so it is one value for the whole bill; receiving is per tube, so
+  // the button advances every test still sitting at 'collected'.
+  const saveCollection = async (clear = false) => {
+    if (!sel) return;
+    setCollBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/billing/bills/${sel.id}/collection-time`, {
+        method: 'PUT',
+        headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_time: clear || !collDraft ? null : collDraft.toISOString() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? 'Could not save the collection time');
+      if (clear) setCollDraft(null);
+      setSel(s => (s ? { ...s, collection_time: clear || !collDraft ? null : collDraft.toISOString() } : s));
+      fetchBills();
+    } catch (e: any) {
+      Alert.alert('Collection time', String(e?.message ?? e));
+    } finally { setCollBusy(false); }
+  };
+
+  const markReceived = async () => {
+    if (!sel) return;
+    const ids = (sel.items ?? []).filter((it: any) => (it.status ?? 'collected') === 'collected').map((it: any) => it.id);
+    if (ids.length === 0) { Alert.alert('Nothing to receive', 'Every test on this bill has already been received.'); return; }
+    setRecvBusy(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/sample-status/advance`, {
+        method: 'POST',
+        headers: { ...authHeader(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ item_ids: ids, status: 'received' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail ?? 'Could not mark the sample received');
+      setRecvDone(true);
+      const full = await fetch(`${API_BASE}/api/billing/bills/${sel.id}`, { headers: authHeader() });
+      if (full.ok) setSel(await full.json());
+      fetchBills();
+    } catch (e: any) {
+      Alert.alert('Receiving', String(e?.message ?? e));
+    } finally { setRecvBusy(false); }
   };
 
   // Jump straight to the bill a specific accession number belongs to
@@ -551,7 +609,12 @@ export default function Bills() {
               const tc = BILL_TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
               return (
                 <View key={t.key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Text style={{ flex: 1, color: '#334155', fontSize: 12, fontWeight: '600' }} numberOfLines={1}>{t.name}{t.department ? <Text style={{ color: '#0E7490', fontWeight: '700' }}>{`  · ${t.department}`}</Text> : null}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: '#334155', fontSize: 12, fontWeight: '600' }} numberOfLines={1}>{t.name}{t.department ? <Text style={{ color: '#0E7490', fontWeight: '700' }}>{`  · ${t.department}`}</Text> : null}</Text>
+                    {t.accessions.length > 0 && (
+                      <Text style={styles.accInline} numberOfLines={1}>{t.accessions.join('  ·  ')}</Text>
+                    )}
+                  </View>
                   <Text style={{ color: tc, borderColor: tc, borderWidth: 1, borderRadius: 20, paddingHorizontal: 7, paddingVertical: 1, fontSize: 10, fontWeight: '700' }}>● {BILL_TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
                 </View>
               );
@@ -679,6 +742,58 @@ export default function Bills() {
                       {sel?.cancelled_at ? `  ·  ${new Date(sel.cancelled_at).toLocaleString('en-IN')}` : ''}
                     </Text>
                     {refundedAmt > 0 && <Text style={styles.cancelledRefund}>{inr(refundedAmt)} refunded</Text>}
+                  </View>
+                )}
+
+                {/* Sample — when it was drawn, and receiving it into the lab */}
+                {!isFranchise && !isCancelled && (
+                  <View style={styles.collBox}>
+                    <Text style={styles.collTitle}>SAMPLE · COLLECTION & RECEIVING</Text>
+                    <View style={styles.collRow}>
+                      <TouchableOpacity style={styles.collField} onPress={() => setShowCollPicker('date')}>
+                        <Text style={collDraft ? styles.collFieldText : styles.collFieldHint}>
+                          {collDraft ? collDraft.toLocaleString('en-IN') : 'Not set — tap to pick date & time'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                    <View style={styles.collBtnRow}>
+                      <TouchableOpacity style={[styles.collSave, (collBusy || !collDraft) && { opacity: 0.5 }]}
+                        onPress={() => saveCollection(false)} disabled={collBusy || !collDraft}>
+                        {collBusy ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.collSaveText}>Save time</Text>}
+                      </TouchableOpacity>
+                      {!!sel?.collection_time && (
+                        <TouchableOpacity style={styles.collClear} onPress={() => saveCollection(true)} disabled={collBusy}>
+                          <Text style={styles.collClearText}>Clear</Text>
+                        </TouchableOpacity>
+                      )}
+                      <TouchableOpacity style={[styles.recvBtn, (recvBusy || recvDone) && { opacity: 0.6 }]}
+                        onPress={markReceived} disabled={recvBusy || recvDone}>
+                        {recvBusy ? <ActivityIndicator color="#fff" size="small" />
+                          : <Text style={styles.recvBtnText}>{recvDone ? '✓ RECEIVED' : '🧪 RECEIVING'}</Text>}
+                      </TouchableOpacity>
+                    </View>
+                    {/* Android shows date and time as two dialogs, so the date
+                        step hands over to the time step and keeps the other
+                        half of whatever was already there. */}
+                    {showCollPicker && (
+                      <DateTimePicker
+                        value={collDraft ?? new Date()}
+                        mode={showCollPicker}
+                        display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                        onChange={(_e, d) => {
+                          if (!d) { setShowCollPicker(null); return; }
+                          const base = collDraft ?? new Date();
+                          if (showCollPicker === 'date') {
+                            const next = new Date(d);
+                            next.setHours(base.getHours(), base.getMinutes(), 0, 0);
+                            setCollDraft(next); setShowCollPicker('time');
+                          } else {
+                            const next = new Date(base);
+                            next.setHours(d.getHours(), d.getMinutes(), 0, 0);
+                            setCollDraft(next); setShowCollPicker(null);
+                          }
+                        }} />
+                    )}
                   </View>
                 )}
 
@@ -970,6 +1085,20 @@ const styles = StyleSheet.create({
   cardRow:         { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
   billNo:          { color: '#0F172A', fontSize: 14, fontWeight: 'bold' },
   collectedBy:     { color: '#0D9488', fontSize: 11, marginTop: 2 },
+  accInline:       { color: '#0F766E', fontSize: 10, fontWeight: '700', letterSpacing: 0.3, marginTop: 1 },
+  collBox:         { backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', borderRadius: 10, padding: 10, marginTop: 12 },
+  collTitle:       { color: '#0F766E', fontSize: 10, fontWeight: '800', letterSpacing: 0.6, marginBottom: 7 },
+  collRow:         { flexDirection: 'row', gap: 8 },
+  collField:       { flex: 1, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9 },
+  collFieldText:   { color: '#0F172A', fontSize: 13, fontWeight: '600' },
+  collFieldHint:   { color: '#94A3B8', fontSize: 13 },
+  collBtnRow:      { flexDirection: 'row', gap: 8, marginTop: 8, alignItems: 'center' },
+  collSave:        { backgroundColor: '#0D9488', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9 },
+  collSaveText:    { color: '#fff', fontSize: 12, fontWeight: '700' },
+  collClear:       { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
+  collClearText:   { color: '#64748B', fontSize: 12, fontWeight: '600' },
+  recvBtn:         { marginLeft: 'auto', backgroundColor: '#7C3AED', borderRadius: 8, paddingHorizontal: 14, paddingVertical: 9 },
+  recvBtnText:     { color: '#fff', fontSize: 12, fontWeight: '800', letterSpacing: 0.3 },
   billNoCancelled: { textDecorationLine: 'line-through', color: '#64748B' },
   cancelledBox:    { backgroundColor: '#64748B14', borderRadius: 8, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: '#64748B40' },
   cancelledTitle:  { color: '#475569', fontSize: 13.5, fontWeight: '800' },

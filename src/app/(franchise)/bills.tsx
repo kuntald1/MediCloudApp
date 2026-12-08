@@ -1,4 +1,4 @@
-import { authHeader, API_BASE, getToken } from '../../../src/utils/auth';
+import { authHeader, API_BASE, getToken, getUser } from '../../../src/utils/auth';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as Print from 'expo-print';
@@ -111,6 +111,9 @@ export default function FranchiseBills() {
   // Detail / pay modal
   const [sel, setSel]           = useState<Bill | null>(null);
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
+  // A franchise may read an accession number but not change it — the lab owns
+  // the tube. Same rule as the web app.
+  const canEditAcc = (getUser()?.role ?? '').toLowerCase() !== 'franchise';
   const [editValue, setEditValue]         = useState('');
   const [savingAccession, setSavingAccession] = useState(false);
   const [waPhone, setWaPhone]   = useState('');
@@ -367,7 +370,12 @@ export default function FranchiseBills() {
               const tc = BILL_TEST_STATUS_COLOR[t.status] ?? '#94A3B8';
               return (
                 <View key={t.key} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Text style={{ flex: 1, color: '#334155', fontSize: 12, fontWeight: '600' }} numberOfLines={1}>{t.name}{t.department ? <Text style={{ color: '#0E7490', fontWeight: '700' }}>{`  · ${t.department}`}</Text> : null}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: '#334155', fontSize: 12, fontWeight: '600' }} numberOfLines={1}>{t.name}{t.department ? <Text style={{ color: '#0E7490', fontWeight: '700' }}>{`  · ${t.department}`}</Text> : null}</Text>
+                    {t.accessions.length > 0 && (
+                      <Text style={styles.accInline} numberOfLines={1}>{t.accessions.join('  ·  ')}</Text>
+                    )}
+                  </View>
                   <Text style={{ color: tc, borderColor: tc, borderWidth: 1, borderRadius: 20, paddingHorizontal: 7, paddingVertical: 1, fontSize: 10, fontWeight: '700' }}>● {BILL_TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
                 </View>
               );
@@ -534,7 +542,7 @@ export default function FranchiseBills() {
                         <Text style={[styles.itemName, { marginRight: 0 }]} numberOfLines={1}>
                           {it.test_name}{it.package_name ? <Text style={styles.itemTag}> ({it.package_name})</Text> : ''}
                         </Text>
-                        {editingItemId === it.id ? (
+                        {canEditAcc && editingItemId === it.id ? (
                           <View style={styles.accEditRow}>
                             <TextInput
                               style={styles.accEditInput}
@@ -550,9 +558,9 @@ export default function FranchiseBills() {
                           </View>
                         ) : it.accession_number ? (
                           <View style={styles.accRow}>
-                            <TouchableOpacity onPress={() => startEditAccession(it)}>
+                            <TouchableOpacity onPress={() => startEditAccession(it)} disabled={!canEditAcc}>
                               <View style={styles.accBadge}>
-                                <Text style={styles.accBadgeText}>{it.accession_number}{accLocked(it) ? '  🔒' : ''}</Text>
+                                <Text style={styles.accBadgeText}>{it.accession_number}{canEditAcc && accLocked(it) ? '  🔒' : ''}</Text>
                               </View>
                             </TouchableOpacity>
                             <TouchableOpacity style={styles.printOneBtn} onPress={() => printOneSample(it.accession_number as string, it.test_name, (it as any).sample_type)} disabled={printing}>
@@ -636,6 +644,7 @@ const styles = StyleSheet.create({
   cardTop:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   billNo:         { color: '#0F172A', fontSize: 15, fontWeight: 'bold' },
   collectedBy:    { color: '#0D9488', fontSize: 11, marginTop: 3 },
+  accInline:       { color: '#0F766E', fontSize: 10, fontWeight: '700', letterSpacing: 0.3, marginTop: 1 },
   badge:          { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 20, borderWidth: 1 },
   badgeText:      { fontSize: 10, fontWeight: '700' },
   patient:        { color: '#0F172A', fontSize: 13, marginTop: 6 },

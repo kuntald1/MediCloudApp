@@ -8,10 +8,11 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, TextInput, FlatList, TouchableOpacity, StyleSheet,
   ActivityIndicator, RefreshControl, Alert, Modal, ScrollView, Platform,
+  Animated, Easing,
 } from 'react-native';
 
 const STAGES = ['', 'dispatched', 'received', 'tested', 'validated', 'reported'];
@@ -20,7 +21,7 @@ const orgLabel = (o: any) => (o.code && !String(o.name || '').toUpperCase().star
 
 interface Param  { name: string; value: number | string; unit?: string; ref_min?: number; ref_max?: number; flag?: string; param?: string; calculated?: boolean; flag_manual?: boolean; added?: boolean; }
 interface Result {
-  id: number; barcode: string; patient_name: string;
+  id: number; barcode: string; patient_name: string; gender?: string | null;
   test_name?: string; billed_test_name?: string | null; test_status?: string | null; status: string; lifecycle_status?: string;
   created_at: string; device_name?: string; accession_number?: string;
   parsed_data?: { parameters?: Param[]; protocol?: string } | null;
@@ -88,6 +89,17 @@ const toPayload = (p: any) => ({
 export default function Results() {
   const [results, setResults]       = useState<Result[]>([]);
   const [loading, setLoading]       = useState(true);
+  // the lab's own logo, for the loader — the same one the reports carry
+  const [logoUrl, setLogoUrl]       = useState<string | null>(null);
+  useEffect(() => {
+    fetch(`${API_BASE}/api/report-settings`, { headers: authHeader() })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        const u = d && d.logo_url ? String(d.logo_url) : '';
+        if (u) setLogoUrl(/^https?:/i.test(u) ? u : `${API_BASE}${u.startsWith('/') ? '' : '/'}${u}`);
+      })
+      .catch(() => {});
+  }, []);
   const [refreshing, setRefreshing] = useState(false);
   const [search, setSearch]         = useState('');
   const [patientName, setPatientName] = useState('');
@@ -210,12 +222,12 @@ export default function Results() {
 
   // One card per patient (barcode), listing every test that patient has; the several analyser
   // transmissions of one test (same accession) share one test row.
-  const patientGroups = (() => {
+  const allGroups = (() => {
     const order: any[] = []; const byKey = new Map<string, any>();
     results.forEach((r, i) => {
       const key = r.barcode ? `${r.patient_name}|${r.barcode}` : `row-${i}`;
       if (!byKey.has(key)) {
-        const g = { key, patient_name: r.patient_name, barcode: r.barcode, created_at: r.created_at, rows: [] as Result[], tests: new Map<string, any>() };
+        const g = { key, patient_name: r.patient_name, gender: r.gender ?? null, barcode: r.barcode, created_at: r.created_at, rows: [] as Result[], tests: new Map<string, any>() };
         byKey.set(key, g); order.push(g);
       }
       const g = byKey.get(key);
@@ -244,11 +256,31 @@ export default function Results() {
         g.tests.get(tkey).results.push(r);
       });
     });
-    return order.map(g => ({ ...g, tests: [...g.tests.values()] }))
-      .map((g: any) => editedFilter
-        ? { ...g, tests: g.tests.filter((t: any) => (editedFilter === 'yes') === !!t.edited) }
-        : g)
-      .filter((g: any) => g.tests.length);
+    return order.map(g => ({ ...g, tests: [...g.tests.values()] }));
+  })();
+
+  // The list the screen draws, narrowed by the Saved-by-hand filter.
+  const patientGroups = allGroups
+    .map((g: any) => editedFilter
+      ? { ...g, tests: g.tests.filter((t: any) => (editedFilter === 'yes') === !!t.edited) }
+      : g)
+    .filter((g: any) => g.tests.length);
+
+  // How much of a patient's work is already saved by hand. Counted over the
+  // WHOLE list, never the filtered one: with "Not saved" showing, a patient
+  // with three of five tests done would otherwise read as nothing done.
+  const savedProgress: Record<string, { total: number; saved: number; keys: Set<string> }> = (() => {
+    const m: Record<string, { total: number; saved: number; keys: Set<string> }> = {};
+    allGroups.forEach((g: any) => {
+      const live = g.tests.filter((t: any) => t.status !== 'outsource');
+      m[g.key] = {
+        total: live.length,
+        saved: live.filter((t: any) => t.edited).length,
+        keys: new Set<string>(live.filter((t: any) => t.edited)
+          .map((t: any) => `${t.accession || ''}|${t.test_id ?? ''}`)),
+      };
+    });
+    return m;
   })();
 
   // Edit All: the same patient cards, restricted to what can be edited, filtered by the search box
@@ -272,14 +304,23 @@ export default function Results() {
 
   // Edit All (patients): everyone with a test not yet saved by hand. Fixed when the window opens,
   // so a patient does not vanish from the list the moment their last test is saved.
+  // With a Saved-by-hand filter on, Edit All follows the filter rather than its
+  // own "not yet saved" rule — picking "Saved by hand: Yes" and then being
+  // shown the unsaved ones was the opposite of what was asked for.
+  const inEditAll = (t: any) => (editedFilter === '' ? !t.edited : true)
+    && t.status !== 'reported' && t.status !== 'outsource';
   const unsavedPatients = patientGroups
-    .filter((g: any) => g.tests.some((t: any) => !t.edited && t.status !== 'reported' && t.status !== 'outsource' && t.results.some((r: Result) => editIds.has(r.id))))
+    .filter((g: any) => g.tests.some((t: any) => inEditAll(t) && t.results.some((r: Result) => editIds.has(r.id))))
     .map((g: any) => ({
-      key: g.key, name: g.patient_name, barcode: g.barcode,
+      key: g.key, name: g.patient_name, gender: g.gender, barcode: g.barcode,
       ids: g.rows.filter((r: Result) => editIds.has(r.id) && !isOutsourced(r)).map((r: Result) => r.id),
       reportedIds: reportedIdsOf(g.rows),
       accession: (g.rows.find((r: Result) => r.accession_number) || {} as any).accession_number,
-      tests: g.tests.filter((t: any) => !t.edited && t.status !== 'reported').length,
+      tests: g.tests.filter(inEditAll).length,
+      // which billed tests the filter left standing, so the editor can show
+      // only those panels instead of every test on the tube
+      testIds: [...new Set(g.tests.filter((t: any) => t.test_id != null).map((t: any) => t.test_id as number))],
+      progress: savedProgress[g.key] ?? { total: 0, saved: 0, keys: new Set<string>() },
     }))
     .filter((pt: any) => pt.ids.length);
   const [multiEdit, setMultiEdit] = useState<null | { patients: any[]; active: number | null; touched: Record<string, boolean> }>(null);
@@ -534,6 +575,44 @@ export default function Results() {
     );
   };
 
+  // One billed test on its own, printed from the tube it shares with others.
+  // A tube can carry three tests; the ward wants only the one it asked for.
+  const downloadOneTest = async (t: any, withHeader: boolean) => {
+    const ids = [...new Set((t.results as Result[]).filter(r => !isOutsourced(r)).map(r => r.id))];
+    if (!ids.length) { Alert.alert('Download', 'This test has no in-house result to print.'); return; }
+    setPdfLoading(ids[0]);
+    try {
+      const tok = getToken();
+      const suffix = withHeader ? '' : '_noheader';
+      const safe = String(t.name || 'Test').replace(/[^A-Za-z0-9 _-]/g, '').trim() || 'Test';
+      const fileUri = FileSystem.cacheDirectory + `${safe}_${t.accession || ids[0]}${suffix}.pdf`;
+      const only = t.test_id != null ? `&test_id=${t.test_id}` : '';
+      const dl = await FileSystem.downloadAsync(
+        `${API_BASE}/api/results/combined-pdf?ids=${ids.join(',')}&with_header=${withHeader}${only}`, fileUri,
+        { headers: { Authorization: `Bearer ${tok}` } }
+      );
+      if (dl.status !== 200) { Alert.alert('Error', 'Report not accessible'); return; }
+      ids.forEach(id => markDone(`r:${id}`));
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(dl.uri, { mimeType: 'application/pdf', dialogTitle: safe });
+      } else { Alert.alert('Saved', dl.uri); }
+    } catch (e: any) {
+      Alert.alert('Error', e.message);
+    } finally { setPdfLoading(null); }
+  };
+
+  const chooseHeaderThenDownloadTest = (t: any) => {
+    Alert.alert(
+      t.name || 'Download test',
+      'Print just this test.',
+      [
+        { text: 'With Header', onPress: () => downloadOneTest(t, true) },
+        { text: 'Without Header (for letterhead paper)', onPress: () => downloadOneTest(t, false) },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+    );
+  };
+
   // Combine every result sharing this barcode into one PDF, PLUS separately
   // download/share any outsourced attachments among them — never merged into
   // the report itself, always as their own individual shared files.
@@ -602,7 +681,7 @@ export default function Results() {
         <TouchableOpacity activeOpacity={0.8} onPress={() => openDetail(first)} style={[styles.gHead, gDone && { backgroundColor: '#EEF2FF' }]}>
           <View style={styles.avatar}><Text style={styles.avatarText}>{initialsOf(g.patient_name)}</Text></View>
           <View style={{ flex: 1 }}>
-            <Text style={styles.name} numberOfLines={1}>{g.patient_name}</Text>
+            <Text style={styles.name} numberOfLines={1}>{g.patient_name}<SexTag g={g.gender} /></Text>
             <Text style={styles.gCode}>{g.barcode}</Text>
           </View>
           <View style={{ alignItems: 'flex-end' }}>
@@ -637,6 +716,10 @@ export default function Results() {
                   <Text style={[styles.badgeText, { color: c }]}>● {TEST_STATUS_LABEL[t.status] ?? t.status}</Text>
                 </View>
               </View>
+              {/* this test on its own, with or without the letterhead */}
+              <TouchableOpacity style={styles.tPdfBtn} onPress={() => chooseHeaderThenDownloadTest(t)}>
+                <Text style={styles.tPdfIcon}>📄</Text>
+              </TouchableOpacity>
             </TouchableOpacity>
           );
         })}
@@ -773,7 +856,7 @@ export default function Results() {
           </View>
         </View>
       </Modal>
-      {loading ? <ActivityIndicator color="#17B9A1" size="large" style={{ marginTop: 48 }} /> : (
+      {loading ? <LabLoader logoUrl={logoUrl} /> : (
         <FlatList data={patientGroups} keyExtractor={(g: any) => g.key} renderItem={renderGroup}
           contentContainerStyle={{ paddingBottom: 32 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#17B9A1" />}
@@ -1029,6 +1112,7 @@ export default function Results() {
               <View style={{ flex: 1 }}>
                 <ReportValueEditor ids={siblingIds} results={results}
                   info={{ name: sel.patient_name, barcode: sel.barcode, accession: sel.accession_number }}
+                  savedTests={savedProgress[`${sel.patient_name}|${sel.barcode}`]?.keys ?? null}
                   skipTestIds={reportedIdsOf(selGroupRows)} onSaved={afterValuesSaved} />
               </View>
             )}
@@ -1062,10 +1146,17 @@ export default function Results() {
                       {multiEdit.patients.map((x: any, i: number) => (
                         <TouchableOpacity key={x.key} style={styles.mpRow} onPress={() => goto(i)}>
                           <View style={{ flex: 1 }}>
-                            <Text style={styles.mpName} numberOfLines={1}>{x.name || '—'}</Text>
+                            <Text style={styles.mpName} numberOfLines={1}>{x.name || '—'}<SexTag g={x.gender} /></Text>
                             <Text style={styles.mpCode}>{x.barcode || '—'}</Text>
                             <Text style={styles.mpMeta}>{x.tests} test(s) to save</Text>
                           </View>
+                          {/* how far this patient already is — a part-done one
+                              should not look the same as an untouched one */}
+                          {x.progress.total > 0 && x.progress.saved > 0 && x.progress.saved < x.progress.total ? (
+                            <Text style={styles.mpPartial}>Partial {x.progress.saved}/{x.progress.total}</Text>
+                          ) : x.progress.total > 0 && x.progress.saved === x.progress.total ? (
+                            <Text style={styles.mpAllDone}>✓ {x.progress.total}/{x.progress.total}</Text>
+                          ) : null}
                           {multiEdit.touched[x.key] ? <Text style={{ color: '#16A34A', fontWeight: '800', fontSize: 15 }}>✓</Text> : null}
                           <Text style={styles.editAllChevron}>›</Text>
                         </TouchableOpacity>
@@ -1086,8 +1177,10 @@ export default function Results() {
                           onPress={() => goto(multiEdit.active! + 1)}><Text style={styles.mpNavText}>Next ›</Text></TouchableOpacity>
                       </View>
                       <View style={{ flex: 1 }}>
-                        <ReportValueEditor key={pt.key} ids={pt.ids} results={results}
+                        <ReportValueEditor key={`${pt.key}|${editedFilter}`} ids={pt.ids} results={results}
                           info={{ name: pt.name, barcode: pt.barcode, accession: pt.accession }}
+                          onlyTestIds={editedFilter ? pt.testIds : null}
+                          savedTests={pt.progress.keys}
                           skipTestIds={pt.reportedIds} onSaved={multiSaved} />
                       </View>
                     </>
@@ -1169,7 +1262,54 @@ export default function Results() {
   );
 }
 
+// Waiting with the lab's own mark on it instead of a bare spinner: a teal ring
+// turning around the logo set in Report Settings — the same one the reports
+// carry. No logo configured means just the ring, never a broken image.
+function LabLoader({ logoUrl }: { logoUrl?: string | null }) {
+  const spin  = useRef(new Animated.Value(0)).current;
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const a = Animated.loop(Animated.timing(spin, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver: true }));
+    const b = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 1, duration: 750, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 0, duration: 750, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+    ]));
+    a.start(); b.start();
+    return () => { a.stop(); b.stop(); };
+  }, [spin, pulse]);
+  const rotate  = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const opacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.45, 1] });
+  return (
+    <View style={styles.loaderWrap}>
+      <View style={styles.loaderBox}>
+        <Animated.View style={[styles.loaderRing, { transform: [{ rotate }] }]} />
+        {logoUrl ? <Animated.Image source={{ uri: logoUrl }} style={[styles.loaderLogo, { opacity }]} resizeMode="contain" /> : null}
+      </View>
+      <Text style={styles.loaderText}>Loading results…</Text>
+    </View>
+  );
+}
+
+// M / F beside a patient's name. Sex decides which reference range a value is
+// read against, so it is worth seeing without opening the report.
+function SexTag({ g }: { g?: string | null }) {
+  const c = String(g ?? '').trim().toUpperCase().charAt(0);
+  if (c !== 'M' && c !== 'F') return null;
+  return <Text style={c === 'M' ? styles.sexM : styles.sexF}>  {c}</Text>;
+}
+
 const styles = StyleSheet.create({
+  loaderWrap:     { alignItems: 'center', marginTop: 56, gap: 12 },
+  loaderBox:      { width: 58, height: 58, alignItems: 'center', justifyContent: 'center' },
+  loaderRing:     { position: 'absolute', width: 58, height: 58, borderRadius: 29, borderWidth: 3, borderColor: '#CCFBF1', borderTopColor: '#17B9A1' },
+  loaderLogo:     { width: 34, height: 34 },
+  loaderText:     { color: '#94A3B8', fontSize: 12.5, fontWeight: '700' },
+  tPdfBtn:        { marginLeft: 8, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6, backgroundColor: '#fff' },
+  tPdfIcon:       { fontSize: 14 },
+  sexM:           { color: '#1D4ED8', fontSize: 11, fontWeight: '800' },
+  sexF:           { color: '#BE185D', fontSize: 11, fontWeight: '800' },
+  mpPartial:      { color: '#B45309', backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#FCD34D', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 2, fontSize: 10, fontWeight: '800' },
+  mpAllDone:      { color: '#166534', backgroundColor: '#DCFCE7', borderWidth: 1, borderColor: '#86EFAC', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 2, fontSize: 10, fontWeight: '800' },
   // Edit All
   savedRow:       { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
   savedLbl:       { color: '#64748B', fontSize: 10.5, fontWeight: '800', letterSpacing: 0.4, marginRight: 2 },

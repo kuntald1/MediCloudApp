@@ -60,13 +60,20 @@ export const BILL_TEST_STATUS_COLOR: Record<string, string> = {
   validated: '#16A34A', reported: '#7C3AED', sample_rejected: '#DC2626',
 };
 export function billTests(items?: any[]) {
-  const out: { key: string; name: string; status: string; department: string }[] = [];
-  const seen = new Set<string>();
+  const out: { key: string; name: string; status: string; department: string; accessions: string[] }[] = [];
+  // A panel is one row but can be drawn into more than one tube, so the row
+  // keeps every accession number its members carry rather than just the first.
+  const at = new Map<string, number>();
   (items || []).forEach((i: any) => {
     const key = i.package_id ? `p${i.package_id}` : `i${i.id}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({ key, name: i.package_id ? (i.package_name || i.test_name) : i.test_name, status: i.status || 'collected', department: i.department_name || '' });
+    const acc = String(i.accession_number ?? '').trim();
+    const seen = at.get(key);
+    if (seen !== undefined) {
+      if (acc && !out[seen].accessions.includes(acc)) out[seen].accessions.push(acc);
+      return;
+    }
+    at.set(key, out.length);
+    out.push({ key, name: i.package_id ? (i.package_name || i.test_name) : i.test_name, status: i.status || 'collected', department: i.department_name || '', accessions: acc ? [acc] : [] });
   });
   return out;
 }

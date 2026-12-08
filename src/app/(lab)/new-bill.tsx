@@ -376,6 +376,22 @@ export default function NewBill() {
     });
     return Array.from(byKey.values());
   })();
+  // Two tubes on one bill cannot share an accession number. Edit Bill already
+  // says so in red while you type; New Bill used to stay quiet until Save, so
+  // the clash was only found after filling the whole form.
+  const dupAccKeys = (() => {
+    const count: Record<string, number> = {};
+    sampleGroups.forEach(g => {
+      const c = (accessions[g.key] ?? '').trim().toUpperCase();
+      if (c) count[c] = (count[c] ?? 0) + 1;
+    });
+    const out = new Set<string>();
+    sampleGroups.forEach(g => {
+      const c = (accessions[g.key] ?? '').trim().toUpperCase();
+      if (c && count[c] > 1) out.add(g.key);
+    });
+    return out;
+  })();
   const sampleKeys = sampleGroups.map(g => g.key);
   const sampleKeysKey = sampleKeys.join(',');
   useEffect(() => {
@@ -1093,7 +1109,7 @@ export default function NewBill() {
                         </View>
                         <View style={styles.accRow}>
                           <TextInput
-                            style={styles.accInputCompact}
+                            style={[styles.accInputCompact, dupAccKeys.has(g.key) && styles.accInputDup]}
                             value={accessions[g.key] ?? ''}
                             onChangeText={v => { setAccessions(prev => ({ ...prev, [g.key]: v.toUpperCase() })); setTouchedAccessionIds(prev => new Set(prev).add(g.key)); }}
                             placeholder="Accession no." placeholderTextColor="#94A3B8"
@@ -1107,6 +1123,11 @@ export default function NewBill() {
                             <Text style={styles.printOneBtnIcon}>🖨</Text>
                           </TouchableOpacity>
                         </View>
+                        {dupAccKeys.has(g.key) ? (
+                          <Text style={styles.dupAccWarn}>
+                            ⚠ {accessions[g.key]} is already used by another sample on this bill — give this one a different number.
+                          </Text>
+                        ) : null}
                         {editBill && billAccNames[accessions[g.key] ?? ''] ? (
                           <Text style={styles.shareNote}>
                             {accessions[g.key]} is already on this bill — {g.names.join(', ')} will go into the same tube as {billAccNames[accessions[g.key]].join(', ')}.
@@ -1422,6 +1443,8 @@ const styles = StyleSheet.create({
 
   accRow:          { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
   accInputCompact: { flex: 1, maxWidth: 160, backgroundColor: '#F8FAFC', color: '#0F172A', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, fontSize: 12, fontWeight: '700', borderWidth: 1, borderColor: '#17B9A155' },
+  accInputDup:     { borderColor: '#EF4444', borderWidth: 1.5, backgroundColor: '#FEF2F2' },
+  dupAccWarn:      { color: '#DC2626', fontSize: 11, fontWeight: '700', marginTop: 4 },
   printOneBtn:     { width: 30, height: 30, borderRadius: 8, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
   scanOneBtnOn:    { backgroundColor: '#17B9A115', borderColor: '#17B9A1' },
   printOneBtnIcon: { fontSize: 13 },

@@ -1,6 +1,6 @@
 import { authHeader, API_BASE } from '../../../src/utils/auth';
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, FlatList, Platform } from 'react-native';
+import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, FlatList, Platform, Modal } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -37,7 +37,12 @@ export default function ChangeStatus() {
   const [showToPicker, setShowToPicker]     = useState(false);
   const [orgPick, setOrgPick]     = useState('');
   const [deptPick, setDeptPick]   = useState('');
-  const [orgs, setOrgs]           = useState<{ id: number; name: string }[]>([]);
+  const [orgs, setOrgs]           = useState<{ id: number; name: string; code?: string }[]>([]);
+  const [branches, setBranches]   = useState<{ id: number; name: string }[]>([]);
+  // A lab can have dozens of referring organizations, so the chip row became
+  // unusable — this is a searchable picker instead, like the web page.
+  const [orgOpen, setOrgOpen]     = useState(false);
+  const [orgQuery, setOrgQuery]   = useState('');
   const depts                     = useDepartments();
   const [testPick, setTestPick]   = useState('');           // 't:ID' (test) or 'p:ID' (group)
   const testOptions               = useTestOptions();
@@ -94,7 +99,28 @@ export default function ChangeStatus() {
     fetch(`${API_BASE}/api/b2b/organizations`, { headers: authHeader() })
       .then(r => (r.ok ? r.json() : [])).catch(() => [])
       .then((d: any) => setOrgs(Array.isArray(d) ? d : []));
+    // only to turn the ids each row carries into names
+    fetch(`${API_BASE}/api/admin/branches`, { headers: authHeader() })
+      .then(r => (r.ok ? r.json() : [])).catch(() => [])
+      .then((d: any) => setBranches(Array.isArray(d) ? d : []));
   }, []); // eslint-disable-line
+
+  // The search returns franchise_id / branch_id, not their names.
+  const nameOf = (list: any[], id: any) => {
+    if (id === null || id === undefined || id === '') return '';
+    const hit = (list || []).find(x => String(x.id) === String(id));
+    return hit ? (hit.name || '') : '';
+  };
+
+  const orgLabel = (o: any) =>
+    (o.code && !String(o.name || '').toUpperCase().startsWith(String(o.code).trim().toUpperCase()))
+      ? `${o.code} - ${o.name}` : (o.name || String(o.id));
+  const orgOptions = orgs.map(o => ({ value: String(o.id), label: orgLabel(o) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const orgShown = orgQuery.trim()
+    ? orgOptions.filter(o => o.label.toLowerCase().includes(orgQuery.trim().toLowerCase()))
+    : orgOptions;
+  const orgPicked = orgOptions.find(o => o.value === String(orgPick));
 
   const toggleSelect = (id: number) =>
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -211,7 +237,12 @@ export default function ChangeStatus() {
             </View>
             {orgs.length > 0 && (
               <View style={{ marginBottom: 12 }}>
-                <DepartmentFilter label="Organization" value={orgPick} onChange={setOrgPick} depts={orgs} />
+                <Text style={styles.fieldLabel}>Organization</Text>
+                <TouchableOpacity style={styles.fieldInput} onPress={() => { setOrgQuery(''); setOrgOpen(true); }}>
+                  <Text style={{ color: orgPicked ? '#0F172A' : '#94A3B8', fontSize: 13 }} numberOfLines={1}>
+                    {orgPicked ? orgPicked.label : 'All organizations'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             )}
             <View style={{ marginBottom: 12 }}>
@@ -280,6 +311,16 @@ export default function ChangeStatus() {
                         <Text style={styles.patName}>{r.patient_name}{r.test_name ? ` · ${r.test_name}` : ''}</Text>
                         <Text style={styles.barcode}>{r.barcode}{r.accession_number ? ` · ${r.accession_number}` : ''}{r.package_name ? ` · ${r.package_name}` : ''}</Text>
                         {!!r.department && <Text style={[styles.barcode, { color: '#0E7490', fontWeight: '700' }]}>🧬 {r.department}</Text>}
+                        {/* where the sample came from. A walk-in has none of
+                            these, so the line is left out rather than reading
+                            "Direct" on every row. */}
+                        {(nameOf(orgs, r.franchise_id) || nameOf(branches, r.branch_id) || r.collected_by) ? (
+                          <Text style={styles.orgLine} numberOfLines={1}>
+                            🏢 {nameOf(orgs, r.franchise_id) || 'Direct'}
+                            {nameOf(branches, r.branch_id) ? `  ·  ${nameOf(branches, r.branch_id)}` : ''}
+                            {r.collected_by ? `  ·  🧑‍🔬 ${r.collected_by}` : ''}
+                          </Text>
+                        ) : null}
                       </View>
                       <View style={[styles.badge, { borderColor: color }]}>
                         <Text style={[styles.badgeText, { color }]}>{statusLabel(r.status)}</Text>
@@ -358,6 +399,32 @@ export default function ChangeStatus() {
           display={Platform.OS === 'ios' ? 'spinner' : 'default'}
           onChange={(e, d) => { setShowToPicker(false); if (d) setToDate(toYMD(d)); }} />
       )}
+
+      {/* Organization picker — type to narrow, tap to choose */}
+      <Modal visible={orgOpen} transparent animationType="slide" onRequestClose={() => setOrgOpen(false)}>
+        <View style={styles.pickOverlay}>
+          <View style={styles.pickBox}>
+            <Text style={styles.pickTitle}>Organization</Text>
+            <TextInput style={styles.fieldInput} value={orgQuery} onChangeText={setOrgQuery}
+              placeholder="Type code or name…" placeholderTextColor="#94A3B8" autoFocus />
+            <FlatList
+              data={[{ value: '', label: 'All organizations' }, ...orgShown]}
+              keyExtractor={o => o.value || 'all'}
+              style={{ maxHeight: 320, marginTop: 8 }}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item: o }) => (
+                <TouchableOpacity style={[styles.pickRow, String(orgPick) === o.value && styles.pickRowOn]}
+                  onPress={() => { setOrgPick(o.value); setOrgOpen(false); }}>
+                  <Text style={styles.pickRowText} numberOfLines={1}>{o.label}</Text>
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={<Text style={styles.pickEmpty}>Nothing matches that</Text>} />
+            <TouchableOpacity style={styles.pickCancel} onPress={() => setOrgOpen(false)}>
+              <Text style={styles.pickCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -388,6 +455,16 @@ const styles = StyleSheet.create({
   checkmark:       { color: '#17B9A1', fontWeight: 'bold' },
   patName:         { color: '#0F172A', fontSize: 14, fontWeight: '600' },
   barcode:         { color: '#64748B', fontSize: 11 },
+  orgLine:         { color: '#0D9488', fontSize: 11, fontWeight: '600', marginTop: 1 },
+  pickOverlay:     { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
+  pickBox:         { backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, paddingBottom: 24 },
+  pickTitle:       { color: '#0F172A', fontSize: 15, fontWeight: '800', marginBottom: 10 },
+  pickRow:         { paddingVertical: 11, paddingHorizontal: 10, borderRadius: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
+  pickRowOn:       { backgroundColor: '#E6FFFA' },
+  pickRowText:     { color: '#0F172A', fontSize: 13.5, fontWeight: '600' },
+  pickEmpty:       { color: '#94A3B8', fontSize: 12.5, paddingVertical: 18, textAlign: 'center' },
+  pickCancel:      { marginTop: 10, paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' },
+  pickCancelText:  { color: '#64748B', fontWeight: '700', fontSize: 13 },
   badge:           { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 10, borderWidth: 1 },
   badgeText:       { fontSize: 10, fontWeight: '700' },
   empty:           { alignItems: 'center', marginTop: 60 },
