@@ -35,7 +35,7 @@ export default function CostEstimateScreen() {
   const [groups, setGroups] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // null = Direct / walk-in
+  // null = Direct / walk-in. A franchise login opens on its own organization and may switch to Direct / Walk-in.
   const [orgId, setOrgId] = useState<number | null>(isFranchise ? (me?.franchise_id ?? null) : null);
   const [showOrgPicker, setShowOrgPicker] = useState(false);
 
@@ -218,11 +218,8 @@ export default function CostEstimateScreen() {
         ListHeaderComponent={
           <>
             <Text style={styles.fieldLabel}>Estimate for</Text>
-            <TouchableOpacity
-              style={[styles.input, isFranchise && styles.inputLocked]}
-              onPress={() => !isFranchise && setShowOrgPicker(true)}
-              disabled={isFranchise}>
-              <Text style={{ color: isFranchise ? '#64748B' : '#0F172A', fontSize: 14 }}>
+            <TouchableOpacity style={styles.input} onPress={() => setShowOrgPicker(true)}>
+              <Text style={{ color: '#0F172A', fontSize: 14 }}>
                 {org ? org.name : 'Direct / Walk-in'}
               </Text>
             </TouchableOpacity>
@@ -360,10 +357,17 @@ export default function CostEstimateScreen() {
           <View style={styles.pickerBox}>
             <Text style={styles.modalTitle}>Estimate for</Text>
             <ScrollView style={{ maxHeight: 360 }}>
+              {/* a franchise sees its own organization first, then Direct / Walk-in */}
+              {isFranchise && orgs.filter(o => o.id === me?.franchise_id).map(o => (
+                <TouchableOpacity key={o.id} style={styles.pickerItem}
+                  onPress={() => { setOrgId(o.id); setShowOrgPicker(false); }}>
+                  <Text style={styles.pickerText}>{o.name}</Text>
+                </TouchableOpacity>
+              ))}
               <TouchableOpacity style={styles.pickerItem} onPress={() => { setOrgId(null); setShowOrgPicker(false); }}>
                 <Text style={styles.pickerText}>Direct / Walk-in</Text>
               </TouchableOpacity>
-              {orgs.map(o => (
+              {!isFranchise && orgs.map(o => (
                 <TouchableOpacity key={o.id} style={styles.pickerItem}
                   onPress={() => { setOrgId(o.id); setShowOrgPicker(false); }}>
                   <Text style={styles.pickerText}>{o.name}</Text>

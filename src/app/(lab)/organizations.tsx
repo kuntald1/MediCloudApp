@@ -36,6 +36,8 @@ export default function Organizations() {
   const [form, setForm]         = useState({ ...BLANK });
   const [saving, setSaving]     = useState(false);
   const [showGroupPicker, setShowGroupPicker] = useState(false);
+  const [fName, setFName]   = useState('');     // list filter: code or name
+  const [fGroup, setFGroup] = useState('');     // '' = all, 'none' = standalone, else a group id
 
   // Ledger
   const [ledgerOrg, setLedgerOrg] = useState<Org | null>(null);
@@ -69,6 +71,15 @@ export default function Organizations() {
   const onRefresh = async () => { setRefreshing(true); await fetchData(); setRefreshing(false); };
 
   const groupName = (id: number | null) => groups.find(g => g.id === id)?.name ?? 'Standalone';
+
+  const shownOrgs = orgs.filter((o: any) => {
+    const q = fName.trim().toLowerCase();
+    if (q && !`${o.code ?? ''} ${o.name ?? ''}`.toLowerCase().includes(q)) return false;
+    if (fGroup === 'none') return !o.org_group_id;
+    if (fGroup) return String(o.org_group_id) === fGroup;
+    return true;
+  });
+  const filtering = !!(fName.trim() || fGroup);
 
   // ── Add/Edit ──
   const openAdd  = () => { setForm({ ...BLANK }); setEditingId(null); setShowForm(true); };
@@ -203,10 +214,30 @@ export default function Organizations() {
       </TouchableOpacity>
 
       {loading ? <ActivityIndicator color="#10B981" size="large" style={{ marginTop: 48 }} /> : (
-        <FlatList data={orgs} keyExtractor={(o, i) => (o.id ?? i).toString()} renderItem={renderOrg}
+        <FlatList data={shownOrgs} keyExtractor={(o, i) => (o.id ?? i).toString()} renderItem={renderOrg}
           contentContainerStyle={{ padding: 12, paddingBottom: 32 }}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <View style={{ marginBottom: 10 }}>
+              <TextInput style={styles.input} value={fName} onChangeText={setFName}
+                placeholder="Search by code or name…" placeholderTextColor="#94A3B8" />
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+                {[{ k: '', l: 'All groups' }, { k: 'none', l: 'Standalone' }, ...groups.map(g => ({ k: String(g.id), l: g.name }))].map(c => (
+                  <TouchableOpacity key={c.k || 'all'} onPress={() => setFGroup(c.k)}
+                    style={[styles.pickerItem, { marginRight: 6, marginBottom: 0, paddingVertical: 8, paddingHorizontal: 12 }, fGroup === c.k && styles.pickerItemSel]}>
+                    <Text style={[styles.pickerText, { fontSize: 12 }]}>{c.l}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              {filtering && (
+                <Text style={{ color: '#64748B', fontSize: 12, marginTop: 6 }}>
+                  {shownOrgs.length} of {orgs.length} organizations
+                </Text>
+              )}
+            </View>
+          }
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#10B981" />}
-          ListEmptyComponent={<View style={styles.empty}><Text style={styles.emptyIcon}>🏛️</Text><Text style={styles.emptyText}>No organizations found</Text></View>}
+          ListEmptyComponent={<View style={styles.empty}><Text style={styles.emptyIcon}>🏛️</Text><Text style={styles.emptyText}>{filtering ? 'No organization matches these filters' : 'No organizations found'}</Text></View>}
         />
       )}
 
