@@ -24,9 +24,9 @@ export default function Dashboard() {
   const [loading, setLoading]       = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
-  const [fromDate, setFromDate]     = useState(monthStart);
+  const [fromDate, setFromDate]     = useState(daysAgo(6));   // opens on the last 7 days, like the web Dashboard
   const [toDate, setToDate]         = useState(todayStr);
-  const [quickRange, setQuickRange] = useState<QuickRange>('month');
+  const [quickRange, setQuickRange] = useState<QuickRange>('7d');
   const [showFromPicker, setShowFromPicker] = useState(false);
   const [showToPicker, setShowToPicker]     = useState(false);
 

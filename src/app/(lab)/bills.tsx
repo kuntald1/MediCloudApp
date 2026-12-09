@@ -110,6 +110,20 @@ export default function Bills() {
   const [testPick, setTestPick] = useState('');   // "t:<id>" or "p:<id>" — see components/TestFilter
   const testOptions             = useTestOptions();
   const [deptPick, setDeptPick]   = useState('');   // department id
+  // Organization filter — type to narrow, tap to choose (same picker as Change Status)
+  const [orgs, setOrgs]           = useState<{ id: number; name: string; code?: string }[]>([]);
+  const [orgPick, setOrgPick]     = useState('');
+  const [orgOpen, setOrgOpen]     = useState(false);
+  const [orgQuery, setOrgQuery]   = useState('');
+  const orgLabel = (o: any) =>
+    (o.code && !String(o.name || '').toUpperCase().startsWith(String(o.code).trim().toUpperCase()))
+      ? `${o.code} - ${o.name}` : (o.name || String(o.id));
+  const orgOptions = orgs.map(o => ({ value: String(o.id), label: orgLabel(o) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  const orgShown = orgQuery.trim()
+    ? orgOptions.filter(o => o.label.toLowerCase().includes(orgQuery.trim().toLowerCase()))
+    : orgOptions;
+  const orgPicked = orgOptions.find(o => o.value === String(orgPick));
   const [fromDate, setFromDate]   = useState(todayStr());   // opens on today's bills
   const [toDate, setToDate]       = useState(todayStr());
   const [showFromPicker, setShowFromPicker] = useState(false);
@@ -148,6 +162,7 @@ export default function Bills() {
       if (stage) qs.set('stage', stage);
       Object.entries(splitTestFilter(testPick)).forEach(([k, v]) => qs.set(k, v));
       if (deptPick) qs.set('department_id', deptPick);
+      if (orgPick)  qs.set('organization_id', orgPick);
       if (fromDate.trim()) qs.set('date_from', fromDate.trim());
       if (toDate.trim())   qs.set('date_to', toDate.trim());
       const res  = await fetch(`${API_BASE}/api/billing/bills${qs.toString() ? `?${qs.toString()}` : ''}`, { headers: authHeader() });
@@ -155,9 +170,14 @@ export default function Bills() {
       setBills(Array.isArray(data) ? data : data.items ?? []);
     } catch (e) { console.error(e); }
     finally { setLoading(false); }
-  }, [filter, stage, testPick, deptPick, fromDate, toDate]);
+  }, [filter, stage, testPick, deptPick, orgPick, fromDate, toDate]);
 
   useEffect(() => { setLoading(true); fetchBills(); }, [fetchBills]);
+  useEffect(() => {
+    fetch(`${API_BASE}/api/b2b/organizations`, { headers: authHeader() })
+      .then(r => (r.ok ? r.json() : [])).catch(() => [])
+      .then((d: any) => setOrgs(Array.isArray(d) ? d : []));
+  }, []);
   const onRefresh = async () => { setRefreshing(true); await fetchBills(); setRefreshing(false); };
 
   const filtered = bills.filter(b =>
@@ -684,6 +704,14 @@ export default function Bills() {
           <TestFilter value={testPick} onChange={setTestPick} options={testOptions} />
         </View>
       </View>
+      {orgs.length > 0 && (
+        <View style={[styles.filterRow, { paddingTop: 0, alignItems: 'center' }]}>
+          <Text style={styles.stageLabel}>Org</Text>
+          <TouchableOpacity style={[styles.filterBtn, { flex: 1, paddingVertical: 8 }]} onPress={() => { setOrgQuery(''); setOrgOpen(true); }}>
+            <Text style={styles.filterText} numberOfLines={1}>{orgPicked ? orgPicked.label : 'All organizations'}</Text>
+          </TouchableOpacity>
+        </View>
+      )}
       <View style={[styles.filterRow, { paddingTop: 0 }]}>
         <DepartmentFilter value={deptPick} onChange={setDeptPick} depts={depts} />
       </View>
@@ -712,6 +740,32 @@ export default function Bills() {
       )}
 
       {/* ── BILL DETAIL MODAL ── */}
+      {/* Organization picker — type to narrow, tap to choose */}
+      <Modal visible={orgOpen} transparent animationType="slide" onRequestClose={() => setOrgOpen(false)}>
+        <View style={styles.pickOverlay}>
+          <View style={styles.pickBox}>
+            <Text style={styles.pickTitle}>Organization</Text>
+            <TextInput style={styles.search} value={orgQuery} onChangeText={setOrgQuery}
+              placeholder="Type code or name…" placeholderTextColor="#94A3B8" autoFocus />
+            <FlatList
+              data={[{ value: '', label: 'All organizations' }, ...orgShown]}
+              keyExtractor={o => o.value || 'all'}
+              style={{ maxHeight: 320, marginTop: 8 }}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item: o }) => (
+                <TouchableOpacity style={[styles.pickRow, String(orgPick) === o.value && styles.pickRowOn]}
+                  onPress={() => { setOrgPick(o.value); setOrgOpen(false); }}>
+                  <Text style={styles.pickRowText} numberOfLines={1}>{o.label}</Text>
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={<Text style={styles.pickEmpty}>Nothing matches that</Text>} />
+            <TouchableOpacity style={styles.pickCancel} onPress={() => setOrgOpen(false)}>
+              <Text style={styles.pickCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={!!sel && !scanHidden} transparent animationType="slide" onRequestClose={closeDetail}>
         <View style={styles.overlay}>
           <View style={styles.modalBox}>
@@ -1064,6 +1118,15 @@ export default function Bills() {
 const styles = StyleSheet.create({
   container:       { flex: 1, backgroundColor: '#F8FAFC' },
   searchWrap:      { padding: 12, paddingBottom: 0 },
+  pickOverlay:     { flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' },
+  pickBox:         { backgroundColor: '#fff', borderTopLeftRadius: 16, borderTopRightRadius: 16, padding: 16, paddingBottom: 24 },
+  pickTitle:       { color: '#0F172A', fontSize: 15, fontWeight: '800', marginBottom: 10 },
+  pickRow:         { paddingVertical: 11, paddingHorizontal: 10, borderRadius: 8, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
+  pickRowOn:       { backgroundColor: '#E6FFFA' },
+  pickRowText:     { color: '#0F172A', fontSize: 13.5, fontWeight: '600' },
+  pickEmpty:       { color: '#94A3B8', fontSize: 12.5, paddingVertical: 18, textAlign: 'center' },
+  pickCancel:      { marginTop: 10, paddingVertical: 12, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' },
+  pickCancelText:  { color: '#64748B', fontWeight: '700', fontSize: 13 },
   search:          { backgroundColor: '#FFFFFF', color: '#0F172A', padding: 12, borderRadius: 10, fontSize: 14, borderWidth: 1, borderColor: '#E2E8F0' },
   accToggleRow:    { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingVertical: 10 },
   accToggleText:   { color: '#6366f1', fontSize: 12.5, fontWeight: '700' },

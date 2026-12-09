@@ -125,8 +125,33 @@ export default function ChangeStatus() {
   const toggleSelect = (id: number) =>
     setSelected(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
 
-  const advance = async (status: string) => {
+  // Moving a test BACK to Collected or Received counts as a re-run: the server
+  // clears the values entered for it, so they drop off the report. Name the tests
+  // that would lose values and confirm first. Moving forward asks nothing.
+  const STAGE_RANK: Record<string, number> = { collected: 0, received: 1, tested: 2, validated: 3, reported: 4 };
+  const askBackward = (status: string) => {
+    if (status !== 'collected' && status !== 'received') return false;
+    const back = results.filter(r => selected.includes(r.id)
+      && (STAGE_RANK[r.status] ?? -1) > (STAGE_RANK[status] ?? 99));
+    if (back.length === 0) return false;
+    const names = back.slice(0, 6).map(r =>
+      `\u2022 ${r.accession_number || '\u2014'} ${r.test_name || ''} (${r.status}${r.has_result ? ', has values' : ''})`).join('\n')
+      + (back.length > 6 ? `\n\u2026 and ${back.length - 6} more` : '');
+    Alert.alert(
+      `Move back to ${status}?`,
+      `${back.length} selected test(s) are already further along. Moving back to ${status} counts as a re-run \u2014 `
+      + `the values entered for them are cleared and they come off the report. `
+      + `Raw analyser data is kept and the cleared values go to the audit trail, but they cannot be put back from here.\n\n${names}`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Yes, clear and move back', style: 'destructive', onPress: () => advance(status, true) },
+      ]);
+    return true;
+  };
+
+  const advance = async (status: string, confirmed = false) => {
     if (selected.length === 0) { Alert.alert('Select at least one sample'); return; }
+    if (!confirmed && askBackward(status)) return;
     setAdvancing(true);
     try {
       const res  = await fetch(`${API_BASE}/api/sample-status/advance`, {
