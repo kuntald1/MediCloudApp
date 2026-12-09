@@ -524,11 +524,6 @@ export default function FranchisePatients() {
               <Text style={styles.actionArrow}>›</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.deleteItem}
-              onPress={() => selectedPatient && deletePatient(selectedPatient)} disabled={deleting}>
-              {deleting ? <ActivityIndicator color="#EF4444" size="small" /> : <Text style={styles.deleteItemText}>🗑  Delete Patient</Text>}
-            </TouchableOpacity>
-
             <TouchableOpacity style={styles.sheetCancel} onPress={() => setShowActions(false)}>
               <Text style={styles.sheetCancelText}>Cancel</Text>
             </TouchableOpacity>
