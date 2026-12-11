@@ -71,10 +71,14 @@ interface Props {
   onlyTestIds?: number[] | null;
   skipTestIds?: number[];
   savedTests?: Set<string> | null;
+  // Bill items of tubes that have no result row yet. Given these, the screen
+  // shows what the report WOULD hold with every box empty, and the first save
+  // is what creates the row.
+  billItemIds?: number[] | null;
   onSaved?: (list: { id: number; updated: any }[]) => void;
 }
 
-export default function ReportValueEditor({ ids, results, info = {}, onlyTestId = null, onlyTestIds = null, skipTestIds = [], savedTests = null, onSaved }: Props) {
+export default function ReportValueEditor({ ids, results, info = {}, onlyTestId = null, onlyTestIds = null, skipTestIds = [], savedTests = null, billItemIds = null, onSaved }: Props) {
   const [panels, setPanels]       = useState<any[] | null>(null);   // null = loading
   const [busy, setBusy]           = useState(false);
   const [msg, setMsg]             = useState<Record<string, string>>({});
@@ -85,14 +89,39 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
   const latest    = useRef<Record<number, any[]>>({});   // result id -> its stored parameters, kept current after each save
   const panelsRef = useRef<any[] | null>(null);
   panelsRef.current = panels;
+  // Rows this screen has just created. The patient list it was opened from is
+  // handed over once and never refreshed, so a tube saved here would drop out
+  // of both reads -- no longer waiting, not yet among the ids we were given.
+  // Holding the new id here keeps it on screen until the list catches up.
+  const extraIds  = useRef<number[]>([]);
+  const autoOpened = useRef<Set<string>>(new Set());   // panels opened without being asked
   const idsKey = ids.join(',');
+  const biKey = (billItemIds || []).join(',');
   const onlyKey = onlyTestIds ? onlyTestIds.join(',') : '';
 
   const load = useCallback((keepTyped: boolean) => {
     let live = true;
-    fetch(`${API_BASE}/api/results/report-view?ids=${idsKey}`, { headers: authHeader() })
-      .then(r => r.ok ? r.json() : null).then(d => {
+    const viewIds = [...new Set([...(ids || []), ...extraIds.current])].join(',');
+    // A patient can have both at once: tests already stored, and a tube still
+    // waiting with no row at all. Both are read and the panels sit together in
+    // one screen, each remembering which kind it is -- that is what decides how
+    // it is saved, and it is decided per panel, never for the screen.
+    const grab = (url: string | null) => url
+      ? fetch(url, { headers: authHeader() }).then(r => r.ok ? r.json() : null).catch(() => null)
+      : Promise.resolve(null);
+    Promise.all([
+      grab(viewIds ? `${API_BASE}/api/results/report-view?ids=${viewIds}` : null),
+      grab(biKey ? `${API_BASE}/api/results/report-view-blank?bill_item_ids=${biKey}` : null),
+    ])
+      .then(([dStored, dNew]: any[]) => {
         if (!live) return;
+        // forgotten on every read, so a test that is still empty after a save
+        // opens its parameters again rather than staying a blank table
+        autoOpened.current = new Set();
+        const d = { panels: [
+          ...(((dStored && dStored.panels) || []).map((pn: any) => ({ ...pn, _new: false }))),
+          ...(((dNew    && dNew.panels)    || []).map((pn: any) => ({ ...pn, _new: true  }))),
+        ] };
         // what is typed but not saved yet survives a reload, so saving one test
         // never wipes what is half-typed in another
         const typed: Record<string, any> = {};
@@ -114,18 +143,20 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
             const _pk = `${pn.test_id ?? 'p'}|${pix}`;
             const srvNote = pn.note || '';
             return {
-              _pk, title: pn.title, testId: pn.test_id ?? null, accession: pn.accession || '',
+              _pk, _new: !!pn._new, title: pn.title, testId: pn.test_id ?? null, accession: pn.accession || '',
+              // only set for a tube with no row yet: the bill items its row is made from
+              billItemIds: pn.bill_item_ids || [],
               // where this test's note is stored, so it is saved back to the
               // very result it was read from — a tube can hold several results
               noteId: pn.note_result_id != null ? pn.note_result_id : ((pn.result_ids || [])[0] ?? null),
               noteOrig: srvNote,
               noteText: (_pk in typedNotes) ? typedNotes[_pk] : srvNote,
               // a parameter nobody has a value for is not on the printed report either
-              rows: (pn.parameters || []).filter((p: any) => p.src_ix != null || String(p.value ?? '').trim() !== '').map((p: any) => {
+              rows: (pn.parameters || []).filter((p: any) => pn._new || p.src_ix != null || String(p.value ?? '').trim() !== '').map((p: any) => {
                 const orig = p.value ?? '';
                 const k = p.src_ix != null && p.result_id != null ? rowKey(p) : null;
                 const kept = (k && k in typed) ? typed[k] : null;
-                return { ...p, _k: `k${n++}`, orig,
+                return { ...p, _k: `k${n++}`, orig, _virtual: !!pn._new,
                   value: kept ? kept.value : orig,
                   flagPick: kept ? kept.flagPick : null };
               }),
@@ -133,9 +164,11 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
           }));
       }).catch(() => { if (live) setPanels([]); });
     return () => { live = false; };
-  }, [idsKey, onlyTestId, onlyKey]);   // eslint-disable-line react-hooks/exhaustive-deps
+  }, [idsKey, biKey, onlyTestId, onlyKey]);   // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { setPanels(null); setMsg({}); setCalcDirty(false); setMoreFor({}); latest.current = {}; return load(false); }, [load]);
+  useEffect(() => { setPanels(null); setMsg({}); setCalcDirty(false); setMoreFor({}); latest.current = {};
+    extraIds.current = []; autoOpened.current = new Set();     // a different patient: start clean
+    return load(false); }, [load]);
 
   const storedParams = (id: number) => {
     if (!latest.current[id]) {
@@ -241,7 +274,7 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
   // A row the analyser sent has a src_ix into the stored list. A blank declared
   // row asked for by "Show all parameters" has none yet — it becomes a stored
   // parameter the moment it is saved with something in it.
-  const editable    = (p: any) => (p.src_ix != null || p.added) && p.result_id != null && !p.calculated;
+  const editable    = (p: any) => (p.src_ix != null || p.added) && (p._virtual || p.result_id != null) && !p.calculated;
   const lockedPanel = (pn: any) => pn.testId != null && skipTestIds.includes(pn.testId);
   const dirtyRows   = (pn: any) => lockedPanel(pn) ? [] : pn.rows.filter((r: any) => editable(r)
     && (String(r.value ?? '') !== String(r.orig ?? '')
@@ -251,18 +284,108 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
   const savableRows = (pn: any) => lockedPanel(pn) ? [] : pn.rows.filter(editable);
   // A note on its own is worth saving too: a test whose every value came
   // straight from the analyser still gets a comment this way.
-  const noteDirty   = (pn: any) => !lockedPanel(pn) && pn.noteId != null
+  const noteDirty   = (pn: any) => !lockedPanel(pn) && (pn.noteId != null || pn._new)
     && String(pn.noteText ?? '') !== String(pn.noteOrig ?? '');
   const anySavable  = (panels || []).some(pn => savableRows(pn).length > 0 || noteDirty(pn));
 
-  // one PUT per stored result, whatever number of tests the rows belong to
+  // A test with nothing stored against it shows an empty table, which is no use
+  // to somebody filling the report in -- it happens whenever only part of a tube
+  // has been entered so far. Its declared parameters are opened right away: the
+  // same thing "Show all parameters" does, without the tap. A test that already
+  // has values is left alone, because empty boxes in the way is exactly what
+  // that button is optional for.
+  useEffect(() => {
+    if (!panels || !panels.length) return;
+    panels.forEach((pn: any, pi: number) => {
+      if (pn.rows.length || lockedPanel(pn)) return;
+      if (moreFor[pn._pk] || autoOpened.current.has(pn._pk)) return;
+      autoOpened.current.add(pn._pk);
+      toggleMore(pi);
+    });
+  }, [panels]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   const commit = async (indices: number[], label: string | number) => {
     if (!panels) return;
-    const changed = indices.flatMap(pi => savableRows(panels[pi]));
-    const noted = indices.map(pi => panels[pi]).filter(noteDirty);
-    if (!changed.length && !noted.length) { setMsg({ [label]: 'Nothing to save here' }); return; }
+    const chosen = indices.map(pi => panels[pi]).filter(Boolean);
+    const newPanels = chosen.filter((pn: any) => pn._new);
+    const oldPanels = chosen.filter((pn: any) => !pn._new);
+
+    // Tubes with no row yet, split by tube: each becomes a row of its own,
+    // never one row for the patient. A value that came already filled in --
+    // "Not Found" on a malaria slide -- is saved along with the rest but is
+    // never by itself the reason a row is created.
+    const perTube = new Map<string, { billItemIds: number[]; rows: any[]; testNotes: Record<string, string>; note?: string; touched: boolean }>();
+    newPanels.forEach((pn: any) => {
+      const k = pn.accession || '';
+      if (!perTube.has(k)) perTube.set(k, { billItemIds: [], rows: [], testNotes: {}, note: undefined, touched: false });
+      const j = perTube.get(k)!;
+      if (!j.billItemIds.length && (pn.billItemIds || []).length) j.billItemIds = pn.billItemIds;
+      j.rows.push(...savableRows(pn).filter((r: any) => String(r.value ?? '').trim() !== ''));
+      if (dirtyRows(pn).length || noteDirty(pn)) j.touched = true;
+      if (noteDirty(pn)) {
+        if (pn.testId != null) j.testNotes[String(pn.testId)] = pn.noteText ?? '';
+        else j.note = pn.noteText ?? '';
+      }
+    });
+    [...perTube.keys()].forEach(k => {
+      const j = perTube.get(k)!;
+      if (!j.touched || !j.rows.length) perTube.delete(k);
+    });
+
+    // Results that already exist, saved the way they always were
+    const changed = oldPanels.flatMap((pn: any) => savableRows(pn));
+    const noted = oldPanels.filter(noteDirty);
+
+    if (!perTube.size && !changed.length && !noted.length) {
+      setMsg({ [label]: (newPanels.length && !oldPanels.length)
+        ? 'Type at least one value — saving is what creates this report'
+        : 'Nothing to save here' });
+      return;
+    }
     setBusy(true); setMsg({});
+    const saved: { id: number; updated: any }[] = [];
     try {
+      // one new row per waiting tube
+      for (const [, j] of perTube) {
+        const mk = await fetch(`${API_BASE}/api/results/blank`, {
+          method: 'POST', headers: { ...authHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bill_item_ids: j.billItemIds.length ? j.billItemIds : billItemIds }),
+        });
+        const made = await mk.json().catch(() => ({}));
+        if (!mk.ok) throw new Error(errText(made.detail) || 'Could not start this report');
+        const newId = ((made.results || [])[0] || {}).id;
+        if (newId == null) throw new Error('Could not start this report');
+        // /blank fills the new row with the boxes of whichever test came last
+        // in its list -- not the boxes this screen showed. So nothing is read
+        // back off it: only what was actually typed is sent, which is the
+        // report the lab means to keep. A declared box left empty is dropped
+        // on save in any case.
+        const base = j.rows.map((r: any) => {
+          const { _k, _virtual, heading, orig, flagPick, result_id, src_ix, added, ...keep } = r;
+          return { ...keep,
+                   param: r.param || r.name || '', name: r.name || r.param || '',
+                   value: r.value, unit: r.unit || '',
+                   ref_min: r.ref_min ?? '', ref_max: r.ref_max ?? '',
+                   flag: flagPick || r.flag || 'N' };
+        });
+        const body: any = { parameters: base, mark_params: base.map((x: any) => x.param || x.name),
+                            note: j.note !== undefined ? j.note : '' };
+        if (Object.keys(j.testNotes).length) body.test_notes = j.testNotes;
+        const res = await fetch(`${API_BASE}/api/results/${newId}`, {
+          method: 'PUT', headers: { ...authHeader(), 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const fresh = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(errText(fresh.detail) || 'Save failed');
+        // What the new row now holds. Without this the next save on it would
+        // start from an empty list and wipe what was just written, because the
+        // row is too new to be in `results`.
+        latest.current[newId] = ((fresh.parsed_data?.parameters) || []).map((x: any) => ({ ...x }));
+        saved.push({ id: newId, updated: fresh });
+        extraIds.current = [...new Set([...extraIds.current, newId])];
+      }
+
+      // one PUT per stored result, whatever number of tests the rows belong to
       const byId = new Map<number, { rows: any[]; testNotes: Record<string, string>; note?: string }>();
       const job = (id: number) => { if (!byId.has(id)) byId.set(id, { rows: [], testNotes: {}, note: undefined }); return byId.get(id)!; };
       changed.forEach((r: any) => job(r.result_id).rows.push(r));
@@ -274,7 +397,6 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
         if (pn.testId != null) j.testNotes[String(pn.testId)] = pn.noteText ?? '';
         else j.note = pn.noteText ?? '';
       });
-      const saved: { id: number; updated: any }[] = [];
       for (const [id, jb] of byId) {
         const body: any = { mark_params: [],
           note: jb.note !== undefined ? jb.note : ((results.find(x => x.id === id) || {}).note || '') };
@@ -316,6 +438,7 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
         latest.current[id] = ((updated.parsed_data?.parameters) || []).map((p: any) => ({ ...p }));
         saved.push({ id, updated });
       }
+
       // what was typed is now the stored value
       const done = new Set(changed.map((r: any) => r._k));
       const doneNotes = new Set(noted.map((pn: any) => pn._pk));
@@ -328,7 +451,12 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
       onSaved && onSaved(saved);
       setCalcDirty(false);
       load(true);     // calculated rows and flags are the server's, so read them back
-    } catch (e: any) { setMsg({ [label]: String(e?.message || 'Save failed') }); }
+    } catch (e: any) {
+      setMsg({ [label]: String(e?.message || 'Save failed') });
+      // Something was written before it failed. Hiding that would be worse than
+      // the failure: the list is told, so what did get through shows.
+      if (saved.length) { onSaved && onSaved(saved); load(true); }
+    }
     setBusy(false);
   };
 
@@ -341,6 +469,18 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
 
   return (
     <View style={{ flex: 1 }}>
+      {/* A save over a phone network takes a few seconds, and a second tap
+          while it runs would write the same report twice. This covers the
+          screen until it is done, so there is never any doubt whether the
+          tap landed. */}
+      {(busy || calcBusy) && (
+        <View style={s.blockWrap} pointerEvents="auto">
+          <View style={s.blockBox}>
+            <ActivityIndicator size="large" color={calcBusy ? '#F97316' : '#16A34A'} />
+            <Text style={s.blockText}>{calcBusy ? 'Calculating…' : 'Saving… please wait'}</Text>
+          </View>
+        </View>
+      )}
       {/* every save and calculate is up here */}
       <View style={s.bar}>
         <View style={{ flex: 1 }}>
@@ -388,7 +528,7 @@ export default function ReportValueEditor({ ids, results, info = {}, onlyTestId 
                           <Text style={s.testSaveText}>✓ Save</Text>
                         </TouchableOpacity>
                       ) : null}
-                      {savableRows(pn).length > 0 ? (
+                      {savableRows(pn).length > 0 && !pn._new ? (
                         <TouchableOpacity style={s.testCalc} onPress={() => calculate(pi)} disabled={calcBusy || busy}>
                           <Text style={s.testCalcText}>🧮 Calculate</Text>
                         </TouchableOpacity>
@@ -522,4 +662,10 @@ const s = StyleSheet.create({
   noteLbl:   { color: '#8892A4', fontSize: 9, fontWeight: '800', letterSpacing: 0.5, marginTop: 12, marginBottom: 4 },
   noteRead:  { color: '#475569', fontSize: 12.5 },
   noteInput: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, backgroundColor: '#fff', color: '#0F172A', fontSize: 12.5, paddingHorizontal: 10, paddingVertical: 8, minHeight: 56, textAlignVertical: 'top' },
+  blockWrap: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, zIndex: 50,
+               backgroundColor: 'rgba(15,23,42,0.38)', alignItems: 'center', justifyContent: 'center' },
+  blockBox:  { backgroundColor: '#FFFFFF', borderRadius: 14, paddingHorizontal: 26, paddingVertical: 20,
+               alignItems: 'center', gap: 10, shadowColor: '#0F172A', shadowOpacity: 0.25,
+               shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 8 },
+  blockText: { color: '#0F172A', fontSize: 13.5, fontWeight: '800' },
 });

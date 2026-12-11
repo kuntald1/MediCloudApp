@@ -47,16 +47,29 @@ export function useTestOptions() {
 }
 
 export default function TestFilter(
-  { value, onChange, options, label = 'Test / Group' }:
-  { value: string; onChange: (v: string) => void; options: TestOption[]; label?: string },
+  { value, onChange, options, label = 'Test / Group', available = null }:
+  { value: string; onChange: (v: string) => void; options: TestOption[]; label?: string;
+    // the values actually present in the list on screen, if the screen knows them
+    available?: Set<string> | null },
 ) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
+  // With a list already on screen most of the catalog is noise: only a handful
+  // of tests are in front of the person. Ticked -- which it is to begin with --
+  // the picker offers just those, and it follows the list, so every new search
+  // re-offers whatever that search brought back. Groups are left out while it
+  // is ticked: a result row names the tests it carries but not the group they
+  // were billed under, so there is no honest way to say which groups are "in
+  // this list". Unticking brings the whole catalog back, groups and all.
+  const [onlyInList, setOnlyInList] = useState(true);
   useEffect(() => { if (open) setQ(''); }, [open]);
 
-  const chosen = options.find(o => o.value === value);
+  const chosen = options.find(o => o.value === value);   // named from the whole catalog, even when narrowed
+  const narrowed = (available && onlyInList)
+    ? options.filter(o => !o.value.startsWith('p:') && available.has(o.value))
+    : options;
   const needle = q.trim().toLowerCase();
-  const list = needle ? options.filter(o => o.label.toLowerCase().includes(needle)) : options;
+  const list = needle ? narrowed.filter(o => o.label.toLowerCase().includes(needle)) : narrowed;
 
   return (
     <View>
@@ -70,6 +83,17 @@ export default function TestFilter(
           </TouchableOpacity>
         )}
       </TouchableOpacity>
+
+      {!!available && (
+        <TouchableOpacity style={s.onlyRow} activeOpacity={0.7} onPress={() => setOnlyInList(v => !v)}>
+          <View style={[s.box, onlyInList && s.boxOn]}>
+            {onlyInList ? <Text style={s.tick}>✓</Text> : null}
+          </View>
+          <Text style={s.onlyText}>
+            Only tests in this list{onlyInList ? '' : '  ·  showing the whole catalog'}
+          </Text>
+        </TouchableOpacity>
+      )}
 
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
         <View style={s.overlay}>
@@ -88,7 +112,12 @@ export default function TestFilter(
                   <Text style={s.itemText} numberOfLines={2}>{o.label}</Text>
                 </TouchableOpacity>
               ))}
-              {list.length === 0 && <Text style={s.empty}>Nothing matches that.</Text>}
+              {list.length === 0 && (
+                <Text style={s.empty}>
+                  {needle ? 'Nothing matches that.'
+                          : 'No tests in the list — untick "Only tests in this list" for the whole catalog.'}
+                </Text>
+              )}
             </ScrollView>
             <TouchableOpacity style={s.cancel} onPress={() => setOpen(false)}>
               <Text style={s.cancelText}>Cancel</Text>
@@ -116,4 +145,10 @@ const s = StyleSheet.create({
   empty:       { color: '#94A3B8', fontSize: 13, padding: 16, textAlign: 'center' },
   cancel:      { marginTop: 12, padding: 13, borderRadius: 10, backgroundColor: '#F1F5F9', alignItems: 'center' },
   cancelText:  { color: '#475569', fontWeight: 'bold', fontSize: 13.5 },
+  onlyRow:     { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 7, paddingVertical: 2 },
+  box:         { width: 16, height: 16, borderRadius: 4, borderWidth: 1.5, borderColor: '#CBD5E1',
+                 backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  boxOn:       { backgroundColor: '#F97316', borderColor: '#F97316' },
+  tick:        { color: '#FFFFFF', fontSize: 11, fontWeight: '900', lineHeight: 13 },
+  onlyText:    { color: '#64748B', fontSize: 11.5, fontWeight: '700', flex: 1 },
 });

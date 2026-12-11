@@ -283,6 +283,14 @@ export default function Results() {
     return m;
   })();
 
+  // Which tests are actually on screen, for the Test / Group picker to offer
+  // instead of the whole catalog. Taken from the groups the screen is drawing,
+  // so it narrows and widens with every filter applied.
+  const testsOnScreen = new Set<string>();
+  patientGroups.forEach((g: any) => (g.tests || []).forEach((t: any) => {
+    if (t.test_id != null) testsOnScreen.add(`t:${t.test_id}`);
+  }));
+
   // Edit All: the same patient cards, restricted to what can be edited, filtered by the search box
   const editIds = new Set(editableResults.map(r => r.id));
   const editGroups = patientGroups
@@ -310,19 +318,32 @@ export default function Results() {
   const inEditAll = (t: any) => (editedFilter === '' ? !t.edited : true)
     && t.status !== 'reported' && t.status !== 'outsource';
   const unsavedPatients = patientGroups
-    .filter((g: any) => g.tests.some((t: any) => inEditAll(t) && t.results.some((r: Result) => editIds.has(r.id))))
+    .filter((g: any) => g.tests.some((t: any) => inEditAll(t) && t.results.some((r: Result) => editIds.has(r.id)))
+                     || g.rows.some((r: any) => r.id == null && (r.bill_item_ids || []).length))
     .map((g: any) => ({
       key: g.key, name: g.patient_name, gender: g.gender, barcode: g.barcode,
       ids: g.rows.filter((r: Result) => editIds.has(r.id) && !isOutsourced(r)).map((r: Result) => r.id),
+      // Every tube still waiting, alongside whatever is already stored. One
+      // patient can have both, and saving one tube must not put the others out
+      // of reach. Each waiting tube becomes a row of its own when something is
+      // typed into it.
+      billItemIds: [...new Set(g.rows.filter((r: any) => r.id == null)
+                                     .flatMap((r: any) => (r.bill_item_ids || []) as number[]))],
       reportedIds: reportedIdsOf(g.rows),
-      accession: (g.rows.find((r: Result) => r.accession_number) || {} as any).accession_number,
+      // with more than one tube in play, the box at the top names them all
+      accession: ([...new Set([
+          ...g.rows.filter((r: any) => editIds.has(r.id) && r.id != null && r.accession_number)
+                   .map((r: any) => r.accession_number as string),
+          ...g.rows.filter((r: any) => r.id == null && r.accession_number)
+                   .map((r: any) => r.accession_number as string)])].join(', ')
+        || (g.rows.find((r: Result) => r.accession_number) || {} as any).accession_number),
       tests: g.tests.filter(inEditAll).length,
       // which billed tests the filter left standing, so the editor can show
       // only those panels instead of every test on the tube
       testIds: [...new Set(g.tests.filter((t: any) => t.test_id != null).map((t: any) => t.test_id as number))],
       progress: savedProgress[g.key] ?? { total: 0, saved: 0, keys: new Set<string>() },
     }))
-    .filter((pt: any) => pt.ids.length);
+    .filter((pt: any) => pt.ids.length || pt.billItemIds.length);
   const [multiEdit, setMultiEdit] = useState<null | { patients: any[]; active: number | null; touched: Record<string, boolean> }>(null);
   const [editPdfOpen, setEditPdfOpen] = useState(false);   // "Edit PDF" on the open report
 
@@ -333,6 +354,10 @@ export default function Results() {
       if (sel && id === sel.id) setSel(prev => prev ? { ...prev, parsed_data: updated.parsed_data ?? prev.parsed_data, note: updated.note ?? prev.note } : prev);
     });
     setViewTick(t => t + 1);
+    // A tube that had no row has one now, so what this sheet was opened on is
+    // gone from the list. Closing it is honest; leaving it open would show a
+    // report that no longer matches anything.
+    if (sel && sel.id == null) { setEditPdfOpen(false); setSel(null); }
     fetchResults();
   };
   const multiSaved = (list: { id: number; updated: any }[]) => {
@@ -342,6 +367,9 @@ export default function Results() {
   const selGroupRows = sel ? results.filter(r => r.barcode === sel.barcode) : [];
 
   const siblingIds = sel ? results.filter(r => r.id != null && r.barcode === sel.barcode && !isOutsourced(r) && !(r as any).locked).map(r => r.id) : [];
+  // The open tube has no result row at all: its bill items are what a save
+  // would create one from. Empty for every ordinary result.
+  const selBlankItems: number[] = (sel && sel.id == null) ? (((sel as any).bill_item_ids || []) as number[]) : [];
   const siblingKey = siblingIds.join(',');
   // The detail sheet shows what the printed report shows (merged per test, report order and names).
   // Falls back to the plain per-result list if this can't be loaded.
@@ -775,7 +803,7 @@ export default function Results() {
             </View>
             <View style={styles.fRow}>
               <View style={{ flex: 1 }}>
-                <TestFilter value={testPick} onChange={setTestPick} options={testOptions} />
+                <TestFilter value={testPick} onChange={setTestPick} options={testOptions} available={testsOnScreen} />
               </View>
             </View>
             <View style={styles.fRow}>
@@ -881,7 +909,7 @@ export default function Results() {
                         <Text style={styles.editLink}>✎ Edit</Text>
                       </TouchableOpacity>
                     )}
-                    {canEditSel && view && view.length > 0 && (
+                    {((canEditSel && view && view.length > 0) || (canEditResults && selBlankItems.length > 0)) && (
                       <TouchableOpacity onPress={() => setEditPdfOpen(true)}>
                         <Text style={[styles.editLink, { color: '#7C3AED' }]}>✎ Edit PDF</Text>
                       </TouchableOpacity>
@@ -1110,7 +1138,7 @@ export default function Results() {
             </View>
             {sel && editPdfOpen && (
               <View style={{ flex: 1 }}>
-                <ReportValueEditor ids={siblingIds} results={results}
+                <ReportValueEditor ids={siblingIds} results={results} billItemIds={selBlankItems}
                   info={{ name: sel.patient_name, barcode: sel.barcode, accession: sel.accession_number }}
                   savedTests={savedProgress[`${sel.patient_name}|${sel.barcode}`]?.keys ?? null}
                   skipTestIds={reportedIdsOf(selGroupRows)} onSaved={afterValuesSaved} />
@@ -1178,6 +1206,7 @@ export default function Results() {
                       </View>
                       <View style={{ flex: 1 }}>
                         <ReportValueEditor key={`${pt.key}|${editedFilter}`} ids={pt.ids} results={results}
+                          billItemIds={pt.billItemIds}
                           info={{ name: pt.name, barcode: pt.barcode, accession: pt.accession }}
                           onlyTestIds={editedFilter ? pt.testIds : null}
                           savedTests={pt.progress.keys}
