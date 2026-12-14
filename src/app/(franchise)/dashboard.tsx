@@ -6,6 +6,7 @@ import {
   RefreshControl, TouchableOpacity, Platform,
 } from 'react-native';
 
+import { TrendChart, Donut, DonutLegend, CompareBars, PALETTE, fillDays, previousRange, daysBetween, shortINR } from '../../../src/components/DashCharts';
 const pad = (n: number) => n.toString().padStart(2, '0');
 const toYMD = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const fmt  = (n: number) => `₹${Number(n ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -32,6 +33,11 @@ export default function FranchiseDashboard() {
   const [franchiseId, setFranchiseId]   = useState<number | null>(null);
   const [franchiseName, setFranchiseName] = useState('');
   const [data, setData]                 = useState<any>(null);
+  const [prevDaily, setPrevDaily] = useState<any[]>([]);   // the period just before the selected one (grey line)
+  const [range, setRange]         = useState({ from: '', to: '' }); // range the charts were actually loaded for
+  const [chartW, setChartW]       = useState(0);
+  const [prevBreak, setPrevBreak] = useState<any[]>([]);   // franchise breakdown of that earlier period
+  const [topMetric, setTopMetric] = useState<'billed' | 'bills'>('billed');
   const [loading, setLoading]           = useState(true);
   const [refreshing, setRefreshing]     = useState(false);
 
@@ -62,6 +68,12 @@ export default function FranchiseDashboard() {
       );
       const json = await res.json();
       setData(json);
+      setRange({ from, to });
+      try {   // the period just before this one — only feeds the grey comparison line
+        const pr = previousRange(from, to);
+        fetch(`${API_BASE}/api/reports2/dashboard?franchise_id=${franchiseId}&date_from=${pr.from}&date_to=${pr.to}`, { headers: authHeader() })
+          .then(r => r.json()).then(j => { setPrevDaily(Array.isArray(j?.daily) ? j.daily : []); setPrevBreak(Array.isArray(j?.breakdown) ? j.breakdown : []); }).catch(() => { setPrevDaily([]); setPrevBreak([]); });
+      } catch { setPrevDaily([]); setPrevBreak([]); }
     } catch (e) { console.error(e); }
     finally { setLoading(false); setRefreshing(false); }
   }, [franchiseId]);
@@ -85,6 +97,23 @@ export default function FranchiseDashboard() {
   const breakdown = data?.breakdown ?? [];
   const recent    = data?.recent ?? [];
   const maxBilled = Math.max(...daily.map((d: any) => d.billed), 1);
+  // ── chart data (this period vs the same-length period just before it) ──
+  const nDays      = daysBetween(range.from, range.to);
+  const trendDays  = fillDays(daily, range.from, nDays);
+  const prevDays   = prevDaily.length ? fillDays(prevDaily, previousRange(range.from, range.to).from, nDays) : null;
+  const curSum     = trendDays.reduce((s: number, x: any) => s + x.billed, 0);
+  const prevSum    = prevDays ? prevDays.reduce((s: number, x: any) => s + x.billed, 0) : 0;
+  const growth     = prevDays && prevSum > 0 ? ((curSum - prevSum) / prevSum) * 100 : null;
+  const topRows = [...breakdown].sort((a: any, b: any) => (b[topMetric] || 0) - (a[topMetric] || 0)).slice(0, 5).map((b: any) => {
+    const p = prevBreak.find((x: any) => x.company === b.company);
+    return { name: String(b.company), cur: Number(b[topMetric] || 0), prev: Number(p?.[topMetric] || 0) };
+  });
+  const topShare     = [...breakdown].sort((a: any, b: any) => (b.billed || 0) - (a.billed || 0));
+  const shareSlices  = [
+    ...topShare.slice(0, 6).map((b: any, i: number) => ({ label: String(b.company), value: Number(b.billed || 0), color: PALETTE[i % PALETTE.length] })),
+    ...(topShare.length > 6 ? [{ label: 'Others', value: topShare.slice(6).reduce((s: number, b: any) => s + Number(b.billed || 0), 0), color: '#94A3B8' }] : []),
+  ];
+  const shareTotal   = shareSlices.reduce((s: number, x: any) => s + x.value, 0);
 
   return (
     <ScrollView style={styles.container}
@@ -136,45 +165,44 @@ export default function FranchiseDashboard() {
           </View>
           <Text style={styles.avgBillNote}>Avg bill {fmt(kpis.avg_bill)}</Text>
 
-          {/* Daily Revenue */}
+          {/* ── Revenue trend ── */}
           {daily.length > 0 && (
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Daily Revenue ({daily.length} days)</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                <View style={styles.barChart}>
-                  {daily.map((d: any, i: number) => {
-                    const h = Math.max((d.billed / maxBilled) * 100, 4);
-                    return (
-                      <View key={i} style={styles.barWrap}>
-                        <Text style={styles.barAmt}>{fmt(d.billed)}</Text>
-                        <View style={[styles.bar, { height: h }]} />
-                        <Text style={styles.barDate}>{d.date.slice(5)}</Text>
-                        <Text style={styles.barBills}>{d.bills}b</Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              </ScrollView>
+              <View style={styles.trendHead}>
+                <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>Revenue ({nDays} days)</Text>
+                {growth != null && (
+                  <Text style={[styles.growthBadge, growth >= 0 ? styles.growthUp : styles.growthDown]}>{growth >= 0 ? '+' : ''}{growth.toFixed(1)}%</Text>
+                )}
+              </View>
+              <View style={styles.trendLegend}>
+                <View style={[styles.legendDot, { backgroundColor: '#17B9A1' }]} /><Text style={styles.legendTxt}>This period</Text>
+                <View style={[styles.legendDot, { backgroundColor: '#CBD5E1', marginLeft: 12 }]} /><Text style={styles.legendTxt}>Earlier period</Text>
+              </View>
+              <View onLayout={e => setChartW(Math.floor(e.nativeEvent.layout.width))}>
+                {chartW > 0 && <TrendChart days={trendDays} prev={prevDays} width={chartW} />}
+              </View>
+              <Text style={styles.chartHint}>Tap a day to see its numbers</Text>
             </View>
           )}
 
-          {/* Payment Methods */}
-          {methods.length > 0 && (
+          {/* ── Top 5 franchises: this period vs the one before ── */}
+          {topRows.length > 0 && (
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>Payment Methods</Text>
-              {methods.map((m: any, i: number) => {
-                const total = methods.reduce((s: number, x: any) => s + x.amount, 0);
-                const pct   = total > 0 ? Math.round((m.amount / total) * 100) : 0;
-                return (
-                  <View key={i} style={styles.methodRow}>
-                    <Text style={styles.methodName}>{m.method}</Text>
-                    <View style={styles.methodBarBg}>
-                      <View style={[styles.methodBarFill, { width: `${pct}%`, backgroundColor: i === 0 ? '#17B9A1' : '#10B981' }]} />
-                    </View>
-                    <Text style={styles.methodAmt}>{fmt(m.amount)} ({pct}%)</Text>
-                  </View>
-                );
-              })}
+              <View style={styles.trendHead}>
+                <Text style={[styles.sectionTitle, { marginBottom: 0, flex: 1 }]}>Top 5 Franchises</Text>
+                <View style={styles.segWrap}>
+                  {([['billed', 'Billed'], ['bills', 'Bills']] as const).map(([k, l]) => (
+                    <TouchableOpacity key={k} style={[styles.segBtn, topMetric === k && styles.segBtnOn]} onPress={() => setTopMetric(k)}>
+                      <Text style={[styles.segTxt, topMetric === k && styles.segTxtOn]}>{l}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+              <View style={styles.trendLegend}>
+                <View style={[styles.legendDot, { backgroundColor: '#17B9A1' }]} /><Text style={styles.legendTxt}>This period</Text>
+                <View style={[styles.legendDot, { backgroundColor: '#D5DAE3', marginLeft: 12 }]} /><Text style={styles.legendTxt}>Earlier period</Text>
+              </View>
+              <CompareBars rows={topRows} metric={topMetric} />
             </View>
           )}
 
@@ -243,6 +271,19 @@ const styles = StyleSheet.create({
   barAmt:          { color: '#94A3B8', fontSize: 9, marginBottom: 2, textAlign: 'center' },
   barDate:         { color: '#64748B', fontSize: 9, marginTop: 2 },
   barBills:        { color: '#475569', fontSize: 9 },
+  trendHead:       { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 },
+  growthBadge:     { fontSize: 11, fontWeight: '800', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, overflow: 'hidden' },
+  growthUp:        { color: '#16A34A', backgroundColor: '#16A34A1F' },
+  growthDown:      { color: '#DC2626', backgroundColor: '#DC26261A' },
+  trendLegend:     { flexDirection: 'row', alignItems: 'center', marginBottom: 10 },
+  legendDot:       { width: 8, height: 8, borderRadius: 4, marginRight: 5 },
+  legendTxt:       { color: '#64748B', fontSize: 11 },
+  chartHint:       { color: '#94A3B8', fontSize: 10, textAlign: 'center', marginTop: 6 },
+  segWrap:         { flexDirection: 'row', backgroundColor: '#F1F5F9', borderRadius: 9, padding: 2 },
+  segBtn:          { paddingHorizontal: 12, paddingVertical: 5, borderRadius: 7 },
+  segBtnOn:        { backgroundColor: '#17B9A1' },
+  segTxt:          { color: '#64748B', fontSize: 12, fontWeight: '700' },
+  segTxtOn:        { color: '#FFFFFF' },
   methodRow:       { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
   methodName:      { color: '#94A3B8', fontSize: 12, width: 56 },
   methodBarBg:     { flex: 1, height: 8, backgroundColor: '#F8FAFC', borderRadius: 4, overflow: 'hidden' },

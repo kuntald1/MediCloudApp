@@ -713,6 +713,8 @@ export default function NewBill() {
             <TextInput style={styles.searchInput} value={testSearch} onChangeText={setTestSearch}
               placeholder="🔍  Search tests or groups..." placeholderTextColor="#475569" />
 
+            {/* two collapsible sections while the search box is empty */}
+            {!testSearch.trim() && (<>
             {/* TEST GROUPS — collapsible */}
             <TouchableOpacity style={[styles.secHead, openSec.groups && styles.secHeadOpen]} activeOpacity={0.8}
               onPress={() => setOpenSec(o => ({ ...o, groups: !o.groups }))}>
@@ -778,6 +780,68 @@ export default function NewBill() {
                       <View style={[styles.pickCheck, (sel || inGrp) && styles.pickCheckOn]}>{(sel || inGrp) && <Text style={styles.pickCheckMark}>✓</Text>}</View>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.pickName}>{t.name}</Text>
+                        {!!t.sample_type && <Text style={styles.pickSub}>{t.sample_type}</Text>}
+                        {memberOfGroups.length > 0 && (
+                          <View style={styles.partOfGroupChip}>
+                            <Text style={styles.partOfGroupChipText}>📦 part of: {memberOfGroups.join(', ')}</Text>
+                          </View>
+                        )}
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                        <Text style={styles.pickPrice}>{inr(listPrice)}</Text>
+                        {listOverridden && <Text style={styles.overriddenTag}>org price</Text>}
+                        {inGrp && <Text style={styles.inGrpBadge}>in group</Text>}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+            </>)}
+
+            {/* ONE SEARCH — while typing, groups and tests show together in a single list, each tagged */}
+            {!!testSearch.trim() && (
+              <View style={styles.mergedBody}>
+                <Text style={styles.mergedCount}>
+                  Found <Text style={{ color: '#C2410C', fontWeight: '800' }}>{filteredGroups.length} group{filteredGroups.length === 1 ? '' : 's'}</Text> · <Text style={{ color: '#0F766E', fontWeight: '800' }}>{filteredTests.length} test{filteredTests.length === 1 ? '' : 's'}</Text> for "{testSearch.trim()}"
+                </Text>
+                {filteredGroups.length + filteredTests.length === 0 && <Text style={styles.pickEmpty}>No tests or groups found.</Text>}
+                {filteredGroups.map(g => {
+                  const sel = !!pickedGroups[g.id];
+                  const groupListPrice = effectiveGroupPrices[g.id]?.price ?? g.price;
+                  const groupListOverridden = effectiveGroupPrices[g.id]?.source === 'group' || effectiveGroupPrices[g.id]?.source === 'organization';
+                  return (
+                    <TouchableOpacity key={'g' + g.id} style={[styles.pickCard, sel && styles.pickCardSel]} activeOpacity={0.8} onPress={() => toggleGroup(g)}>
+                      <View style={[styles.pickCheck, sel && styles.pickCheckOn]}>{sel && <Text style={styles.pickCheckMark}>✓</Text>}</View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.kindRow}>
+                          <Text style={[styles.kindBadge, styles.kindGroup]}>📦 GROUP</Text>
+                          <Text style={[styles.pickName, { flexShrink: 1 }]}>{g.name}</Text>
+                        </View>
+                        <Text style={styles.pickSub} numberOfLines={2}>{g.tests.length} tests · {g.tests.map(t => t.name).join(' · ')}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end', gap: 3 }}>
+                        <Text style={styles.pickPrice}>{inr(groupListPrice)}</Text>
+                        {groupListOverridden && <Text style={styles.overriddenTag}>org price</Text>}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+                {filteredTests.map(t => {
+                  const sel = !!pickedTests[t.id]; const inGrp = groupMemberIds.has(t.id);
+                  const memberOfGroups = groups.filter(g => (g.test_ids ?? g.tests.map(mt => mt.id)).includes(t.id)).map(g => g.name);
+                  const listPrice = effectivePrices[t.id]?.price ?? t.price;
+                  const listOverridden = effectivePrices[t.id]?.source === 'group' || effectivePrices[t.id]?.source === 'organization';
+                  return (
+                    <TouchableOpacity key={'t' + t.id} activeOpacity={0.8}
+                      style={[styles.pickCard, sel && styles.pickCardSel, inGrp && { opacity: 0.45 }]}
+                      onPress={() => toggleTest(t)} disabled={inGrp}>
+                      <View style={[styles.pickCheck, (sel || inGrp) && styles.pickCheckOn]}>{(sel || inGrp) && <Text style={styles.pickCheckMark}>✓</Text>}</View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.kindRow}>
+                          <Text style={[styles.kindBadge, styles.kindTest]}>🧪 TEST</Text>
+                          <Text style={[styles.pickName, { flexShrink: 1 }]}>{t.name}</Text>
+                        </View>
                         {!!t.sample_type && <Text style={styles.pickSub}>{t.sample_type}</Text>}
                         {memberOfGroups.length > 0 && (
                           <View style={styles.partOfGroupChip}>
@@ -1174,6 +1238,12 @@ const styles = StyleSheet.create({
   pickName:       { color: '#0F172A', fontSize: 14, fontWeight: '600' },
   pickSub:        { color: '#64748B', fontSize: 11.5, marginTop: 2 },
   pickPrice:      { color: '#0F172A', fontSize: 13.5, fontWeight: '800', backgroundColor: '#10B9811A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, overflow: 'hidden' },
+  mergedBody:     { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 12, padding: 8, backgroundColor: '#F8FAFC' },
+  mergedCount:    { color: '#64748B', fontSize: 12, paddingHorizontal: 4, paddingBottom: 8 },
+  kindRow:        { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  kindBadge:      { fontSize: 9, fontWeight: '800', letterSpacing: 0.4, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, overflow: 'hidden' },
+  kindGroup:      { backgroundColor: '#F973161F', color: '#C2410C' },
+  kindTest:       { backgroundColor: '#0D94881F', color: '#0F766E' },
   pickEmpty:      { color: '#8892A4', fontSize: 13, paddingVertical: 14, textAlign: 'center' },
   searchInput:    { backgroundColor: '#FFFFFF', color: '#0F172A', padding: 12, borderRadius: 10, fontSize: 14, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 10 },
   testItem:       { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 6, backgroundColor: '#FFFFFF' },

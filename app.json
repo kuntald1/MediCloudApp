@@ -18,7 +18,13 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.medicloudapp"
+      "package": "com.medicloudapp",
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "output": "static",
@@ -62,6 +68,12 @@
         "projectId": "9d4aeaa5-890c-4a1e-9c5f-1642d4969527"
       }
     },
-    "owner": "vorpets-team"
+    "owner": "vorpets-team",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/9d4aeaa5-890c-4a1e-9c5f-1642d4969527"
+    }
   }
 }
